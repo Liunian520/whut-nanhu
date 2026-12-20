@@ -230,6 +230,8 @@ struct Game {
     vehicle_action: Option<VehicleAction>,
     vehicle_pending: Option<VehicleKind>,
     health: f32,
+    downed: f32,
+    next_meal: f32,
     weapon: incident::Weapon,
     stones: u8,
     attack_timer: f32,
@@ -254,6 +256,7 @@ struct Game {
     parcels: u8,
     bird: bool,
     elapsed: f32,
+    best_trial: Option<f32>,
     trial: bool,
     time: f32,
 }
@@ -285,6 +288,8 @@ impl Default for Game {
             vehicle_action: None,
             vehicle_pending: None,
             health: 100.,
+            downed: 0.,
+            next_meal: 0.,
             weapon: incident::Weapon::Stick,
             stones: 6,
             attack_timer: 0.,
@@ -309,6 +314,7 @@ impl Default for Game {
             parcels: 0,
             bird: false,
             elapsed: 0.,
+            best_trial: None,
             trial: false,
             time: 0.,
         }
@@ -316,7 +322,48 @@ impl Default for Game {
 }
 impl Game {
     fn event_active(&self) -> bool {
-        self.incident.is_some() || self.pursuit.as_ref().is_some_and(|p| p.caught > 0.)
+        self.downed > 0.
+            || self.incident.is_some()
+            || self.pursuit.as_ref().is_some_and(|p| p.caught > 0.)
+    }
+    fn reset_round(&mut self, trial: bool) {
+        let free = self.chase.free;
+        *self = Self {
+            trial,
+            bike: trial,
+            best_trial: self.best_trial,
+            ..Self::default()
+        };
+        self.chase.free = free;
+        if trial {
+            self.pitch = 0.22;
+            self.goal = self.nearest_stop();
+        }
+    }
+    fn nearest_stop(&self) -> usize {
+        (0..STOPS.len())
+            .filter(|i| self.visited & (1 << i) == 0)
+            .min_by(|&a, &b| {
+                self.p
+                    .distance_squared(stop(a))
+                    .total_cmp(&self.p.distance_squared(stop(b)))
+            })
+            .unwrap_or(self.goal)
+    }
+    fn step_ending(&mut self, dt: f32, restart: bool) -> bool {
+        let timer = if self.downed > 0. {
+            &mut self.downed
+        } else if let Some(p) = self.pursuit.as_mut().filter(|p| p.caught > 0.) {
+            &mut p.caught
+        } else {
+            return false;
+        };
+        if *timer >= 4.2 || (restart && *timer >= 0.64) {
+            self.reset_round(false);
+        } else {
+            *timer += dt;
+        }
+        true
     }
     fn say(&mut self, s: String) {
         self.toast = s;
@@ -346,7 +393,37 @@ impl Game {
         self.vehicle_action
             .map(|a| (a.timer / VEHICLE_ACTION_TIME).clamp(0., 1.))
     }
+    fn request_vehicle(&mut self, kind: VehicleKind, scene: &Scene) {
+        if self.vehicle_action_active() || self.event_active() || self.pursuit.is_some() {
+            return;
+        }
+        let current = self.current_vehicle();
+        if current == Some(kind) {
+            self.begin_vehicle_action(kind, false);
+            self.say("正在下车".into());
+        } else if !self.vehicle_room(scene, kind == VehicleKind::Car) {
+            self.say("请移到空旷处再召唤载具".into());
+        } else if let Some(old) = current {
+            self.begin_vehicle_action(old, false);
+            self.vehicle_pending = Some(kind);
+            self.say("正在换车".into());
+        } else {
+            self.begin_vehicle_action(kind, true);
+            self.say(
+                match kind {
+                    VehicleKind::Car => "正在召唤汽车",
+                    VehicleKind::Bike => "正在召唤自行车",
+                    VehicleKind::Scooter => "正在召唤滑板车",
+                }
+                .into(),
+            );
+        }
+    }
     fn begin_vehicle_action(&mut self, kind: VehicleKind, entering: bool) {
+        if entering && kind == VehicleKind::Car {
+            // Use the heading checked for clearance throughout the mount.
+            self.face = self.yaw;
+        }
         self.vehicle_action = Some(VehicleAction {
             kind,
             entering,
@@ -373,9 +450,6 @@ impl Game {
             self.bike = matches!(action.kind, VehicleKind::Bike | VehicleKind::Scooter);
             self.scooter = action.kind == VehicleKind::Scooter;
             self.suspension = Default::default();
-            if self.driving {
-                self.face = self.yaw;
-            }
         } else {
             self.driving = false;
             self.bike = false;
@@ -401,17 +475,7 @@ impl Game {
             self.event_tick(dt, w, is_key_pressed(KeyCode::Enter));
             return;
         }
-        if self.pursuit.as_ref().is_some_and(|p| p.caught > 0.) {
-            let restart = is_key_pressed(KeyCode::Enter);
-            if self
-                .pursuit
-                .as_ref()
-                .is_some_and(|p| p.caught >= 4.2 || (restart && p.caught >= 0.64))
-            {
-                *self = Self::default();
-            } else if let Some(pursuit) = &mut self.pursuit {
-                pursuit.caught += dt;
-            }
+        if self.step_ending(dt, is_key_pressed(KeyCode::Enter)) {
             return;
         }
         self.props.step(dt);
@@ -421,8 +485,14 @@ impl Game {
         self.library.step(dt);
         self.time += dt;
         self.ttl -= dt;
+        if self.trial && self.visited != 127 {
+            self.elapsed += dt;
+        }
+        // Sense nearby barriers before resolving hits, including newly opened doors.
+        let sensed_at = self.p;
+        self.nearby_solids(scene);
         self.step_people(dt, scene);
-        if self.step_vehicle_action(dt) {
+        if self.downed > 0. {
             return;
         }
         self.advance_attack(dt, w);
@@ -431,63 +501,27 @@ impl Game {
         if let Some((at, amount)) =
             self.wildlife
                 .step(dt, self.time, self.p, self.velocity.length(), w)
+            && self.can_reach_attacker(at, w)
         {
-            self.health = (self.health - amount).max(0.);
-            self.combat_fx.damage(
-                at,
-                traversal::surface_height(at, 99.) + street::ground(at) + 0.24,
-                amount,
-                (self.p - at).normalize_or_zero(),
-            );
+            self.take_hit(at, amount);
             self.say("动物被激怒了，正在反击".into());
         }
-        if self.observe_input(input, dt) {
+        if self.downed > 0. || self.step_vehicle_action(dt) || self.observe_input(input, dt) {
             return;
         }
-        if self.trial && self.visited != 127 {
-            self.elapsed += dt;
-        }
         let key = |k| input.down(k) as u8 as f32;
-        let scooter = is_key_pressed(KeyCode::X);
-        let bike_key = if is_key_pressed(KeyCode::F) {
-            Some(VehicleKind::Bike)
-        } else if scooter {
-            Some(VehicleKind::Scooter)
-        } else {
-            None
-        };
-        if self.pursuit.is_none()
-            && self.vehicle_action.is_none()
-            && let Some(kind) = bike_key
+        if let Some((_, kind)) = [
+            (KeyCode::C, VehicleKind::Car),
+            (KeyCode::F, VehicleKind::Bike),
+            (KeyCode::X, VehicleKind::Scooter),
+        ]
+        .into_iter()
+        .find(|(k, _)| is_key_pressed(*k))
         {
-            if let Some(current) = self.current_vehicle() {
-                if current == kind {
-                    self.begin_vehicle_action(current, false);
-                    self.say("正在下车".into());
-                } else if matches!(current, VehicleKind::Bike | VehicleKind::Scooter) {
-                    self.vehicle_pending = Some(kind);
-                    self.vehicle_action = Some(VehicleAction {
-                        kind: current,
-                        entering: false,
-                        timer: 0.,
-                    });
-                    self.velocity = Vec2::ZERO;
-                    self.say("正在换车".into());
-                } else {
-                    self.say("汽车请按 C 下车".into());
-                }
+            self.request_vehicle(kind, scene);
+            if self.vehicle_action_active() {
                 return;
             }
-            if self.vehicle_room(scene, false) {
-                self.begin_vehicle_action(kind, true);
-                self.say(if kind == VehicleKind::Scooter {
-                    "正在召唤滑板车".into()
-                } else {
-                    "正在召唤自行车".into()
-                });
-                return;
-            }
-            self.say("请移到空旷处再上车".into());
         }
         if !self.bike && !self.driving && self.attack_timer <= 0. && is_key_pressed(KeyCode::Tab) {
             self.weapon = self.weapon.next();
@@ -496,19 +530,6 @@ impl Game {
             } else {
                 "已切换到木棍".into()
             });
-        }
-        if self.pursuit.is_none() && self.vehicle_action.is_none() && is_key_pressed(KeyCode::C) {
-            if let Some(current) = self.current_vehicle() {
-                self.begin_vehicle_action(current, false);
-                self.say("正在下车".into());
-                return;
-            }
-            if self.vehicle_room(scene, true) {
-                self.begin_vehicle_action(VehicleKind::Car, true);
-                self.say("正在召唤汽车".into());
-                return;
-            }
-            self.say("请移到空旷处再召唤汽车".into());
         }
         if self.pursuit.is_none()
             && let Some(i) = guide::shortcut()
@@ -537,7 +558,7 @@ impl Game {
             self.yaw = 0.;
             self.face = 0.;
             self.velocity = Vec2::ZERO;
-            self.pitch = -0.038;
+            self.pitch = if self.trial { 0.22 } else { -0.038 };
             self.bird = false;
             self.vehicle_action = None;
             self.vehicle_pending = None;
@@ -545,11 +566,7 @@ impl Game {
         }
         if self.pursuit.is_none() && is_key_pressed(KeyCode::T) {
             let race = !self.trial;
-            let free = self.chase.free;
-            *self = Game::default();
-            self.chase.free = free;
-            self.trial = race;
-            self.bike = race;
+            self.reset_round(race);
             self.say(
                 if race {
                     "计时出发   /   集齐七处地标"
@@ -597,8 +614,9 @@ impl Game {
             self.start_attack();
         }
         let space = is_key_pressed(KeyCode::Space);
-        let jump = space && self.pursuit.is_none() && self.attack_timer <= 0.;
-        if space && self.pursuit.is_some() {
+        let dodge = self.pursuit.is_some() && keys.x != 0.;
+        let jump = space && !dodge && self.dodge_timer <= 0. && self.attack_timer <= 0.;
+        if space && dodge {
             self.start_dodge(keys.x);
         }
         let freelook = is_mouse_button_down(MouseButton::Right);
@@ -617,7 +635,12 @@ impl Game {
             (self.pitch + (key(KeyCode::Down) - key(KeyCode::Up)) * dt + mouse.y * 0.00182)
                 .clamp(-0.57, 1.24);
         self.zoom = (self.zoom - mouse_wheel().1.clamp(-1., 1.) * 0.55).clamp(3., 14.);
-        self.nearby_solids(scene);
+        if self.p != sensed_at
+            || self.motion.solids.is_empty()
+                && (is_key_pressed(KeyCode::R) || is_key_pressed(KeyCode::T))
+        {
+            self.nearby_solids(scene);
+        }
         if !self.bike && !self.driving {
             for (k, pose) in [
                 (KeyCode::J, traversal::Stance::Squat),
@@ -688,7 +711,10 @@ impl Game {
             self.foot_step(
                 dt,
                 jump,
-                self.pursuit.is_none() && self.attack_timer <= 0. && input.down(KeyCode::Space),
+                !dodge
+                    && self.dodge_timer <= 0.
+                    && self.attack_timer <= 0.
+                    && input.down(KeyCode::Space),
             );
             self.check_in();
             self.pursuit_step(dt, w);
@@ -766,19 +792,78 @@ impl Game {
                 self.visited |= 1 << i;
                 self.say(format!("已打卡   /   {name}"));
                 if self.visited == 127 {
-                    self.say(if self.trial {
-                        format!("环校完成   /   {:.2} 秒", self.elapsed)
+                    let message = if self.trial {
+                        let record = self.best_trial.is_none_or(|t| self.elapsed < t);
+                        if record {
+                            self.best_trial = Some(self.elapsed);
+                        }
+                        format!(
+                            "环校完成   /   {:.2} 秒{}",
+                            self.elapsed,
+                            if record { "   本次最佳" } else { "" }
+                        )
                     } else {
                         "七处地标已集齐   /   南湖漫游家".into()
-                    });
+                    };
+                    self.say(message);
                 } else if self.goal == i {
-                    self.goal = (0..7).find(|j| self.visited & (1 << j) == 0).unwrap();
+                    self.goal = self.nearest_stop();
                 }
             }
         }
     }
+    // Anchor the arrows to distance from the next turn so they stay on
+    // the pavement as the rider approaches instead of sliding with the camera.
+    fn course_marks(&self, mut emit: impl FnMut(Vec2, Vec2)) {
+        let mut a = self.p;
+        let mut remaining: f32 = if self.driving { 42. } else { 27. };
+        for &b in self.path.iter().skip(1) {
+            let distance = a.distance(b);
+            let forward = (b - a).normalize_or_zero();
+            let mut along = (distance - 2.).rem_euclid(6.);
+            while along < remaining.min(distance) {
+                let p = a + forward * along;
+                if p.distance(self.p) > 3. && self.path.last().is_some_and(|q| p.distance(*q) > 5.)
+                {
+                    emit(p, forward);
+                }
+                along += 6.;
+            }
+            remaining -= distance;
+            if remaining <= 0. {
+                break;
+            }
+            a = b;
+        }
+    }
+    fn draw_course(&self, s: &mut Scene) {
+        self.course_marks(|p, forward| {
+            if self
+                .motion
+                .solids
+                .iter()
+                .any(|b| b.between(self.p, p, self.h))
+            {
+                return;
+            }
+            let y = traversal::vehicle_ground(p) + street::ground(p);
+            s.origin = xyz(p, y + 0.105);
+            s.yaw = forward.x.atan2(-forward.y);
+            for sign in [-1., 1.] {
+                let x = 0.68 * sign;
+                let points = [
+                    vec3(0., 0., -0.58),
+                    vec3(x, 0., 0.10),
+                    vec3(x, 0., 0.44),
+                    vec3(0., 0., -0.24),
+                ];
+                s.face(points, c(0xffc643));
+            }
+        });
+    }
     fn navigate(&mut self, w: &[Block]) {
-        if self.wildlife.watching {
+        if self.wildlife.watching || self.pursuit.is_some() || self.incident.is_some() {
+            self.path.clear();
             return;
         }
         if self.dorm.is_none() && self.visited == 127 {
@@ -1012,13 +1097,16 @@ fn actors(g: &Game, cam: &Camera3D) -> Scene {
     if g.wildlife.watching {
         return s;
     }
+    if g.trial && !g.map && !g.event_active() {
+        g.draw_course(&mut s);
+    }
     if let Some(dest) = g
         .path
         .last()
         .copied()
         .filter(|p| g.incident.is_none() && in_sight(*p))
     {
-        s.origin = xyz(dest, 0.);
+        s.origin = xyz(dest, traversal::vehicle_ground(dest) + street::ground(dest));
         s.yaw = g.time * 1.4;
         let n = GOLD;
         for j in 0..36 {
@@ -1272,6 +1360,11 @@ fn map(g: &Game, scene: &Scene, font: &Font) {
     }
     guide::markers(mid, k, g, font);
     zhiyuan::draw_map(g, scene, font, mid, k);
+    if let Some(chase) = &g.pursuit {
+        let threat = mid + chase.guard * k;
+        draw_circle(threat.x, threat.y, 6., c(INK));
+        draw_circle(threat.x, threat.y, 4., c(0xff7f65));
+    }
     let p = mid + g.p * k;
     let d = dir(g.yaw);
     let a = dir(g.yaw + PI * 0.5);
@@ -1286,6 +1379,26 @@ fn map(g: &Game, scene: &Scene, font: &Font) {
     label(font, "北", left + 9., top + 18., 14, c(INK), false);
     draw_line(left + 17., top + 35., left + 14., top + 21., 2., c(INK));
 }
+fn direction_arrow(d: Vec2, yaw: f32, p: Vec2, color: Color) {
+    let a = d.x.atan2(-d.y) - yaw;
+    draw_triangle(
+        p + dir(a) * 10.,
+        p + dir(a + 2.44) * 8.,
+        p + dir(a - 2.44) * 8.,
+        color,
+    );
+}
+
+fn trial_clock(seconds: f32) -> String {
+    let ticks = (seconds * 100.).round() as u32;
+    format!(
+        "{:02} : {:02}.{:02}",
+        ticks / 6000,
+        ticks / 100 % 60,
+        ticks % 100
+    )
+}
+
 fn hud(g: &Game, s: &Scene, font: &Font) {
     if g.wildlife.watching {
         g.wildlife.overlay(font);
@@ -1315,87 +1428,142 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
         c(0xc5dde6),
         false,
     );
-    let count = g.visited.count_ones();
     panel(w - 256., 24., 230., 87., dark);
-    label(
-        font,
-        &format!("校园打卡     {count} / 7"),
-        w - 239.,
-        52.,
-        18,
-        WHITE,
-        false,
-    );
-    for i in 0..7 {
-        draw_rectangle(
-            w - 238. + i as f32 * 28.,
-            63.,
-            24.,
-            4.,
-            if g.visited & (1 << i) != 0 {
-                gold
-            } else {
-                c(0x426077)
-            },
-        );
-    }
-    let hint = if g.path.is_empty() {
-        "全部集齐".to_string()
-    } else {
-        // The full department name stays on the sign and navigation toast.
-        // Keep the compact distance line clear of the direction arrow.
-        let name = match g.dorm {
-            Some(i) if zhiyuan::LABS.contains(&i) => zhiyuan::LAB_NAME,
-            Some(i) => zhiyuan::PLACES[i].name,
-            None => STOPS[g.goal].0,
+    if let Some(pursuit) = &g.pursuit {
+        let d = pursuit.guard - g.p;
+        let status = pursuit.status();
+        let progress = pursuit.escape_progress();
+        let color = if progress > 0. {
+            c(0x65e3b2)
+        } else {
+            c(0xff936e)
         };
-        format!(
-            "{}  ·  {:.0} 米",
-            name,
-            std::iter::once(&g.p)
-                .chain(g.path.iter().skip(1))
-                .zip(g.path.iter().skip(1))
-                .map(|(a, b)| a.distance(*b))
-                .sum::<f32>()
-        )
-    };
-    label(
-        font,
-        &hint,
-        w - 239.,
-        95.,
-        fitted_size(font, &hint, 16, 164.),
-        gold,
-        false,
-    );
-    if !g.path.is_empty() {
-        let d = (g.path[1] - g.p).normalize_or_zero();
-        let a = d.x.atan2(-d.y) - g.yaw;
-        let p = pt(w - 54., 88.);
-        draw_triangle(
-            p + dir(a) * 10.,
-            p + dir(a + 2.44) * 8.,
-            p + dir(a - 2.44) * 8.,
-            gold,
-        );
-    }
-    if g.trial {
-        panel(w * 0.5 - 76., 24., 152., 45., dark);
+        let title = format!("{}追捕   ·   {:.0} 米", pursuit.who(), d.length());
         label(
             font,
-            &format!("{:02} : {:05.2}", (g.elapsed / 60.) as u32, g.elapsed % 60.),
+            &title,
+            w - 239.,
+            52.,
+            fitted_size(font, &title, 18, 164.),
+            WHITE,
+            false,
+        );
+        draw_rectangle(w - 239., 63., 196., 4., c(0x426077));
+        let amount = if progress > 0. {
+            progress
+        } else {
+            (1. - d.length() / 45.).clamp(0., 1.)
+        };
+        draw_rectangle(w - 239., 63., 196. * amount, 4., color);
+        label(
+            font,
+            &status,
+            w - 239.,
+            95.,
+            fitted_size(font, &status, 16, 196.),
+            color,
+            false,
+        );
+        direction_arrow(d, g.yaw, pt(w - 54., 46.), color);
+    } else {
+        let count = g.visited.count_ones();
+        label(
+            font,
+            &format!("校园打卡     {count} / 7"),
+            w - 239.,
+            52.,
+            18,
+            WHITE,
+            false,
+        );
+        for i in 0..7 {
+            draw_rectangle(
+                w - 238. + i as f32 * 28.,
+                63.,
+                24.,
+                4.,
+                if g.visited & (1 << i) != 0 {
+                    gold
+                } else {
+                    c(0x426077)
+                },
+            );
+        }
+        let hint = if g.path.is_empty() {
+            "全部集齐".to_string()
+        } else {
+            // The full department name stays on the sign and navigation toast.
+            // Keep the compact distance line clear of the direction arrow.
+            let name = match g.dorm {
+                Some(i) if zhiyuan::LABS.contains(&i) => zhiyuan::LAB_NAME,
+                Some(i) => zhiyuan::PLACES[i].name,
+                None => STOPS[g.goal].0,
+            };
+            format!(
+                "{}  ·  {:.0} 米",
+                name,
+                std::iter::once(&g.p)
+                    .chain(g.path.iter().skip(1))
+                    .zip(g.path.iter().skip(1))
+                    .map(|(a, b)| a.distance(*b))
+                    .sum::<f32>()
+            )
+        };
+        label(
+            font,
+            &hint,
+            w - 239.,
+            95.,
+            fitted_size(font, &hint, 16, 164.),
+            gold,
+            false,
+        );
+        if let Some(p) = g.path.get(1) {
+            direction_arrow(*p - g.p, g.yaw, pt(w - 54., 88.), gold);
+        }
+    }
+    if g.trial && !g.map {
+        let top = if w >= 700. { 24. } else { 181. };
+        let show_best = g.best_trial.is_some() && w >= 700.;
+        panel(
+            w * 0.5 - 84.,
+            top,
+            168.,
+            if show_best { 68. } else { 45. },
+            dark,
+        );
+        label(
+            font,
+            &trial_clock(g.elapsed),
             w * 0.5,
-            55.,
+            top + 31.,
             22,
             gold,
             true,
         );
+        if let Some(best) = g.best_trial.filter(|_| show_best) {
+            label(
+                font,
+                &format!("最佳   {}", trial_clock(best)),
+                w * 0.5,
+                top + 55.,
+                15,
+                WHITE,
+                true,
+            );
+        }
     }
     if g.ttl > 0. {
         let room = if w > 785. { w - 504. } else { w - 40. };
         let size = fitted_size(font, &g.toast, 19, room - 32.);
         let width = measure_text(&g.toast, Some(font), size, 1.).width + 32.;
-        let top = (h * 0.22).max(if w > 785. { 84. } else { 186. });
+        let top = (h * 0.22).max(if w > 785. {
+            100.
+        } else if g.trial && w < 700. {
+            234.
+        } else {
+            186.
+        });
         panel((w - width) * 0.5, top, width, 46., dark);
         label(font, &g.toast, w * 0.5, top + 30., size, gold, true);
     }
@@ -1409,7 +1577,11 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             127.,
             139. * (g.health / 100.).clamp(0., 1.),
             8.,
-            c(0x5fc486),
+            if g.health <= 30. {
+                c(0xff754e)
+            } else {
+                c(0x5fc486)
+            },
         );
         label(
             font,
@@ -1426,14 +1598,25 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             g.weapon.label().to_string()
         };
         label(font, &ammo, 41., 168., 14, gold, false);
-        if let Some(pursuit) = &g.pursuit {
+        if g.pursuit.is_some() {
+            let dodge = if g.dodge_timer > 0. {
+                "侧闪中".into()
+            } else if g.dodge_cooldown > 0. {
+                format!("侧闪 {:.1} 秒", g.dodge_cooldown)
+            } else {
+                "侧闪就绪".into()
+            };
             label(
                 font,
-                &pursuit.status(g.p),
-                123.,
+                &dodge,
+                130.,
                 168.,
                 14,
-                c(0xff9d72),
+                if g.dodge_cooldown > 0. {
+                    c(0xff9d72)
+                } else {
+                    c(0x65e3b2)
+                },
                 false,
             );
         }
@@ -1449,7 +1632,11 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             WHITE,
             true,
         );
-        let controls = "点击导航    ·    数字键直达    ·    L 生活    ·    M 返回";
+        let controls = if g.trial {
+            "计时挑战    ·    点击或按数字键导航    ·    M 返回"
+        } else {
+            "点击导航    ·    数字键直达    ·    L 生活    ·    M 返回"
+        };
         label(
             font,
             controls,
@@ -1521,10 +1708,18 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
         if w > 690. {
             let info = if g.bird {
                 "WASD 移动    滚轮 缩放    B 返回    M 地图"
+            } else if g.vehicle_action.is_some() {
+                "上车或下车中    请稍候"
             } else if g.pursuit.is_some() && g.motion.water > 0.3 {
                 "WASD 游泳    Shift 加速    靠岸自动站起"
+            } else if !g.bike && !g.driving && g.motion.stance != traversal::Stance::Stand {
+                if g.pursuit.is_some() {
+                    "WASD 移动    躲到遮挡物后藏身    空格 起身"
+                } else {
+                    "WASD 移动    空格 起身    J 下蹲    N 趴下    M 地图"
+                }
             } else if g.pursuit.is_some() {
-                "WASD 逃跑    空格 侧闪    左键 攻击    Tab 切换武器"
+                "Shift 加速    A / D + 空格 侧闪    J / N 藏身    左键 攻击    Tab 切换武器"
             } else if g.motion.water >= 0.72 && (g.bike || g.driving) {
                 "R 返回博学广场    U 将军桥    M 地图"
             } else if g.motion.water > 0.3 && !g.bike && !g.driving {
@@ -1532,20 +1727,20 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             } else if g.driving {
                 "W/S 前进倒车    A/D 转向    空格 刹车    C 下车    M 地图"
             } else if g.bike {
-                "WASD 骑行    Shift 加速    空格 刹车    F 自行车    X 滑板车    M 地图"
-            } else if g.vehicle_action.is_some() {
-                "上车或下车中    请稍候"
+                "WASD 骑行    Shift 加速    空格 刹车    M 地图"
             } else {
-                "WASD 移动    空格 跳跃    J 下蹲    N 趴下    左键 攻击    Tab 切换武器    C 汽车    F 自行车    X 滑板车    M 地图"
+                "WASD 移动    Shift 加速    空格 跳跃    左键 攻击    Tab 切换武器    M 地图    T 计时"
             };
             let info = if measure_text(info, Some(font), 13, 1.).width <= w - 498. {
                 info
             } else if g.bike || g.driving {
                 "空格 刹车    M 地图"
+            } else if g.motion.stance != traversal::Stance::Stand {
+                "空格 起身    J / N 切换姿势"
             } else if g.pursuit.is_some() {
-                "空格 侧闪    Tab 切换武器"
+                "A / D + 空格 侧闪    J / N 藏身"
             } else {
-                "空格 跳跃    J 下蹲    N 趴下    C 汽车    F 自行车    X 滑板车"
+                "空格 跳跃    M 地图"
             };
             let size = fitted_size(font, info, 15, w - 498.);
             let len = measure_text(info, Some(font), size, 1.).width + 32.;
@@ -1567,8 +1762,14 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     }
     // Draw this after the minimap and map overlay so the vehicle shortcuts
     // remain readable at every window size and in every UI mode.
-    let vehicle_hint = if g.driving {
-        "C 下车    F 自行车    X 滑板车    J 下蹲    N 趴下"
+    let vehicle_hint = if g.pursuit.is_some() {
+        "追捕中   C 汽车  F 自行车  X 滑板车  暂停使用"
+    } else if g.driving {
+        "C 下车    F 自行车    X 滑板车"
+    } else if g.scooter {
+        "C 汽车    F 自行车    X 下车"
+    } else if g.bike {
+        "C 汽车    F 下车    X 滑板车"
     } else {
         "C 汽车    F 自行车    X 滑板车    J 下蹲    N 趴下"
     };
@@ -1585,7 +1786,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     } else if w > 690. {
         119.
     } else {
-        112.
+        148.
     };
     panel(hint_x, hint_y, hint_len, 31., dark);
     label(
@@ -1728,7 +1929,9 @@ async fn main() {
         draw_mesh(&post_signs);
         draw_mesh(&life_signs);
         set_default_camera();
-        g.combat_fx.draw_ui(&font, cam);
+        if !hide && !g.map && (scripted || !controls.paused()) {
+            g.combat_fx.draw_ui(&font, cam);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(path) = &demo {
             get_screen_data()
@@ -1757,6 +1960,8 @@ async fn main() {
             }
         } else if !scripted && controls.paused() {
             controls::pause(&font, &music);
+        } else if g.downed > 0. {
+            incident::end_screen(&font, g.downed, "生命耗尽");
         } else if let Some(event) = &g.incident {
             event.draw_ui(&font);
         } else if let Some(pursuit) = &g.pursuit {
@@ -2209,7 +2414,28 @@ async fn main() {
                     survey::lakeside(0, &mut g, &scene);
                 }
                 #[cfg(not(target_arch = "wasm32"))]
-                185.. if survey::lakeside(frame - 184, &mut g, &scene) => break,
+                185..=205 if survey::lakeside(frame - 184, &mut g, &scene) => {
+                    if std::env::args().any(|a| a == "--lake") {
+                        break;
+                    }
+                    hide = false;
+                    g.reset_round(true);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                208 => {
+                    get_screen_data().export_png("trial.png");
+                    g.reset_round(false);
+                    g.p = street::door(0) + Vec2::Y * 21.;
+                    g.pitch = 0.11;
+                    g.yaw = 0.12;
+                    g.zoom = 3.6;
+                    g.nearby_solids(&scene);
+                    g.demo_police(&scene);
+                }
+                211 => {
+                    get_screen_data().export_png("police.png");
+                    break;
+                }
                 _ => {}
             }
         }
@@ -2501,6 +2727,78 @@ mod tests {
             }
         }
         assert!(g.scooter && g.bike && !g.driving && g.vehicle_action.is_none());
+    }
+    #[test]
+    fn every_vehicle_can_switch_to_both_others_without_double_mounts() {
+        use VehicleKind::*;
+        let scene = world();
+        for first in [Car, Bike, Scooter] {
+            for second in [Car, Bike, Scooter] {
+                let mut game = Game::default();
+                game.request_vehicle(first, &scene);
+                assert!(game.vehicle_action_active(), "{first:?}");
+                game.step_vehicle_action(1.);
+                assert_eq!(game.current_vehicle(), Some(first));
+                game.request_vehicle(second, &scene);
+                game.request_vehicle(first, &scene);
+                assert!(game.vehicle_action_active());
+                assert_eq!(game.step_vehicle_action(1.), first != second);
+                assert_eq!(game.current_vehicle(), None);
+                game.step_vehicle_action(1.);
+                assert_eq!(game.current_vehicle(), (first != second).then_some(second));
+                assert!(game.vehicle_pending.is_none());
+            }
+        }
+    }
+    #[test]
+    fn no_switch_into_a_wall_or_out_of_a_pursuit() {
+        let mut g = Game {
+            bike: true,
+            ..Default::default()
+        };
+        let mut scene = Scene::stage();
+        scene.cube(START.x, 1., START.y - 1.9, 2., 2., 0.1, 0xffffff);
+        g.request_vehicle(VehicleKind::Car, &scene);
+        assert!(g.bike && !g.vehicle_action_active());
+        g.bike = false;
+        g.pursuit = Some(incident::Pursuit::new(g.p, &[]));
+        g.request_vehicle(VehicleKind::Bike, &Scene::default());
+        assert!(!g.vehicle_action_active());
+    }
+    #[test]
+    fn trial_marks_point_forward_on_both_sides_of_a_turn() {
+        let mut g = Game::default();
+        g.path = vec![g.p, g.p + pt(0., -11.), g.p + pt(30., -11.)];
+        let mut marks = vec![];
+        g.course_marks(|p, d| marks.push((p - g.p, d)));
+        assert!(marks.iter().any(|&(p, d)| p.x == 0. && d == -Vec2::Y));
+        assert!(marks.iter().any(|&(p, d)| p.x > 0. && d == Vec2::X));
+        assert!(
+            marks
+                .iter()
+                .all(|(p, _)| p.length() <= 27. && p.length() >= 3.)
+        );
+    }
+    #[test]
+    fn best_time_and_camera_survive_restarts_but_checkpoints_reset() {
+        let mut g = Game::default();
+        g.chase.free = true;
+        for seconds in [85., 95., 81.] {
+            g.reset_round(true);
+            assert_eq!(g.visited, 0);
+            assert_eq!(g.goal, 2);
+            assert!(g.chase.free);
+            g.elapsed = seconds;
+            for _ in 0..7 {
+                g.p = stop(g.goal);
+                g.check_in();
+            }
+            assert_eq!(g.visited, 127);
+            assert_eq!(g.best_trial, Some(seconds.min(85.)));
+        }
+        g.reset_round(false);
+        assert_eq!(g.best_trial, Some(81.));
+        assert_eq!(trial_clock(59.999), "01 : 00.00");
     }
     #[test]
     fn scale_and_map_selection() {

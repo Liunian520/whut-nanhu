@@ -303,6 +303,9 @@ impl Game {
             self.props.contacts_near(self.p, local);
         }
         self.library.contacts(local);
+        if let Some(car) = self.pursuit.as_ref().and_then(|p| p.parked_car()) {
+            local.push(car);
+        }
     }
     pub fn change_stance(&mut self, stance: Stance) {
         if self.motion.climbing()
@@ -662,9 +665,6 @@ impl Game {
             return false;
         }
         let msg = self.library_hint().unwrap_or(self.motion.hint);
-        if self.pursuit.is_some() && msg.starts_with("空格") {
-            return false;
-        }
         if msg.is_empty() {
             return false;
         }
@@ -748,6 +748,7 @@ pub struct Pose {
     brace: f32,
     sidestep: f32,
     catch: f32,
+    glance: f32,
     crouch: f32,
     crawl: f32,
     jump: f32,
@@ -778,20 +779,23 @@ impl Pose {
     pub fn held(self) -> Option<(incident::Weapon, f32)> {
         (self.ready || self.attack > 0.).then_some((self.weapon, self.attack))
     }
+    #[must_use]
     pub fn alarmed(
         mut self,
-        phase: f32,
         sprint: f32,
         shield: f32,
         sidestep: f32,
         glance: f32,
+        counter: f32,
     ) -> Self {
-        // Witnesses raise their forearms, glance back, and start a staggered run.
-        self.crouch = (self.crouch + 0.08 * sprint).clamp(0., 1.);
-        self.brace = (self.brace + 0.42 * shield).clamp(0., 1.);
-        self.sidestep = (self.sidestep + sidestep * 0.36).clamp(-1., 1.);
-        self.flinch = (0.10 * shield + 0.05 * sprint).clamp(0., 1.);
-        self.away = vec2(glance * (phase * 0.7).sin(), -1.);
+        // Layer reactions on the hit pose without losing the knockback vector.
+        self.crouch = (self.crouch + 0.08 * sprint).min(1.);
+        self.brace = shield * 0.70;
+        self.sidestep = sidestep * 0.46;
+        self.glance = glance;
+        let (load, extend) = incident::counter_pose(counter);
+        self.brace = self.brace.max(load);
+        self.catch = extend;
         self
     }
     pub fn vehicle_mount(phase: f32, entering: bool) -> Self {
@@ -940,7 +944,7 @@ impl Pose {
             mark,
             pivot,
             world
-                * Quat::from_rotation_y(-self.twist() * 0.68)
+                * Quat::from_rotation_y(-self.twist() * 0.68 + self.glance * 0.72)
                 * Quat::from_rotation_x(angle + self.follow() * 0.14)
                 * world.inverse(),
             Vec3::ZERO,

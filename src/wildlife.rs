@@ -120,6 +120,9 @@ impl Wildlife {
             .map_or(Vec2::ZERO, |a| a.offset)
     }
     pub(crate) fn animal_position(&self, index: usize, t: f32) -> Option<(Vec2, f32)> {
+        if self.animal_health(index) == Some(0.) {
+            return None;
+        }
         if index < CATS.len() {
             return Some((self.cat_pose(index, t).p, 0.27));
         }
@@ -162,7 +165,8 @@ impl Wildlife {
             self.damaged.last_mut().unwrap()
         };
         state.health = (state.health - amount).max(0.);
-        state.hostile = true;
+        state.hostile = state.health > 0.;
+        state.cooldown = 0.55;
         state.health
     }
     pub(crate) fn animal_retaliation(
@@ -181,10 +185,11 @@ impl Wildlife {
             if !hostile || health <= 0. || cooldown > 0. {
                 continue;
             }
-            let Some((p, _)) = self.animal_position(index, t) else {
+            let Some((p, height)) = self.animal_position(index, t) else {
                 continue;
             };
-            if p.distance(player) <= 1.72 && clear_segment(walls, p, player, 0.08) {
+            if height < 1.75 && p.distance(player) <= 1.72 && clear_segment(walls, p, player, 0.08)
+            {
                 self.damaged[i].cooldown = 1.18;
                 return Some((p, 7.));
             }
@@ -364,7 +369,10 @@ impl Wildlife {
             if delta.length() < 12. {
                 let next =
                     current_offset + delta.normalize_or_zero() * (dt * 2.6).min(delta.length());
-                self.damaged[i].offset = next.clamp_length_max(6.);
+                let target = next.clamp_length_max(6.);
+                if clear_segment(walls, animal, animal + target - current_offset, 0.18) {
+                    self.damaged[i].offset = target;
+                }
             }
         }
         self.animal_retaliation(dt, p, t, walls)
@@ -493,7 +501,7 @@ impl Game {
             return false;
         }
         use KeyCode::*;
-        if [W, A, S, D, Space, C, F, X, Z, B, T, R, G, I, J, N]
+        if [W, A, S, D, Space, C, F, X, Z, B, T, R, G, I, J, N, O]
             .iter()
             .any(|k| input.down(*k))
             || guide::shortcut().is_some()
@@ -1150,6 +1158,9 @@ pub fn draw(s: &mut Scene, g: &Game, cam: &Camera3D) {
         }
     };
     for i in 0..CATS.len() {
+        if g.wildlife.animal_health(i) == Some(0.) {
+            continue;
+        }
         let cat = g.wildlife.cat_pose(i, t);
         let detail = level(cat.p, 1.);
         if detail > 0 {
@@ -1170,6 +1181,9 @@ pub fn draw(s: &mut Scene, g: &Game, cam: &Camera3D) {
     }
     for group in 0..GROUPS.len() {
         for i in 0..3 {
+            if g.wildlife.animal_health(CATS.len() + group * 3 + i) == Some(0.) {
+                continue;
+            }
             let bird = g.wildlife.duck(group, i, t);
             let detail = level(bird.p, 1.16);
             if detail == 0 {
@@ -1190,6 +1204,9 @@ pub fn draw(s: &mut Scene, g: &Game, cam: &Camera3D) {
         for i in 0..BIRDS {
             let mut b = sparrow(group, i, t, g.wildlife.flights[group]);
             let animal_index = CATS.len() + GROUPS.len() * 3 + group * BIRDS + i;
+            if g.wildlife.animal_health(animal_index) == Some(0.) {
+                continue;
+            }
             b.p += g.wildlife.animal_offset(animal_index);
             let detail = level(b.p, 0.69);
             if detail == 0 {
@@ -1313,6 +1330,17 @@ pub fn habitat(s: &mut Scene) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn defeated_animals_stop_attacking_and_cannot_be_hit_twice() {
+        let mut animals = Wildlife::default();
+        let p = animals.animal_position(0, 0.).unwrap().0;
+        animals.damage_animal(0, 1.);
+        assert!(animals.animal_retaliation(0.01, p, 0., &[]).is_none());
+        assert!(animals.animal_retaliation(0.6, p, 0., &[]).is_some());
+        animals.damage_animal(0, 100.);
+        assert!(animals.animal_position(0, 0.).is_none());
+        assert!(animals.animal_retaliation(2., p, 0., &[]).is_none());
+    }
     #[test]
     fn viewing_spots_are_reachable_and_preserve_progress() {
         let map = world();

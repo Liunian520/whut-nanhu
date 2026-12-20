@@ -42,6 +42,7 @@ pub(super) struct Alert {
     trapped: f32,
     health: f32,
     hostile: bool,
+    counter: f32,
     attack_cooldown: f32,
     dead: bool,
 }
@@ -218,18 +219,12 @@ impl Crowd {
         let Some(a) = self.people[i] else {
             return (0.72, Ride::Walk);
         };
-        if a.dead {
-            return (
-                0.,
-                Ride::Action(traversal::Pose::stagger(1., a.who.face, a.who.away)),
-            );
-        }
         if a.now <= a.since && a.mode == Mode::Startled {
             return (0.72, Ride::Walk);
         }
         let pose = traversal::Pose::stagger(a.who.reaction, a.who.face, a.who.away);
         let side = a.dodge_dir.dot(dir(a.who.face).perp()) * a.dodge_weight();
-        pose.alarmed(a.who.phase, a.sprint, a.shield, side, a.glance);
+        let pose = pose.alarmed(a.sprint, a.shield, side, a.glance, a.counter);
         (a.stride, Ride::Action(pose))
     }
     pub(super) fn alarm(
@@ -247,6 +242,9 @@ impl Crowd {
         };
         let attack = (site - origin).normalize_or_zero();
         for i in 0..COUNT {
+            if self.dead(i) {
+                continue;
+            }
             let direct = hit == Some(i);
             let who = self.walker(i, time);
             let distance = who.p.distance(site);
@@ -292,6 +290,7 @@ impl Crowd {
                 trapped: 0.,
                 health: 100.,
                 hostile: false,
+                counter: 0.,
                 attack_cooldown: 0.,
                 dead: false,
             });
@@ -314,7 +313,8 @@ impl Crowd {
                 a.dodge_dir = attack.perp() * side;
                 a.velocity = Vec2::ZERO;
                 a.trapped = 0.;
-                a.hostile = true;
+                a.counter = 0.;
+                a.attack_cooldown = 0.48;
             } else if a.mode != Mode::Startled {
                 // A second incident renews the danger, never freezes a running witness.
                 a.mode = Mode::Fleeing;
@@ -350,13 +350,15 @@ impl Crowd {
                 trapped: 0.,
                 health: 100.,
                 hostile: false,
+                counter: 0.,
                 attack_cooldown: 0.,
                 dead: false,
             }
         });
         now.health = (now.health - amount).max(0.);
         now.dead = now.health <= 0.;
-        now.hostile = !now.dead;
+        // A badly injured student disengages and follows the escape behaviour.
+        now.hostile = now.health > 30.;
         now.health
     }
     pub(super) fn health(&self, i: usize) -> Option<f32> {
@@ -380,7 +382,7 @@ impl Game {
             let mut positions: [Vec2; COUNT] = std::array::from_fn(|i| {
                 crowd.people[i].map_or_else(|| student(i, time).p, |a| a.who.p)
             });
-            let mut retaliation = None;
+            let mut retaliation = Vec::new();
             for (i, slot) in crowd.people.iter_mut().enumerate() {
                 let Some(a) = slot else {
                     continue;
@@ -413,33 +415,37 @@ impl Game {
                     player,
                     guard,
                 };
+                let before = a.counter;
                 a.step(i, dt, &area, windup);
-                a.attack_cooldown = (a.attack_cooldown - dt).max(0.);
-                if a.hostile
-                    && a.attack_cooldown <= 0.
-                    && area.sees_player(a.who.p)
-                    && a.who.p.distance(player) <= 1.58
-                {
-                    a.attack_cooldown = 1.08;
-                    a.shield = 1.;
-                    retaliation = Some((a.who.p, 8.));
+                // Only test contact once, at full extension. A sidestep or a
+                // door closing during the wind-up can evade the counter.
+                if before > COUNTER_RECOVERY && a.counter <= COUNTER_RECOVERY {
+                    let delta = player - a.who.p;
+                    if delta.length() <= 1.58
+                        && delta.dot(dir(a.who.face)) >= delta.length() * 0.58
+                        && area.sees_player(a.who.p)
+                    {
+                        retaliation.push(a.who.p);
+                    }
                 }
                 positions[i] = a.who.p;
             }
             retaliation
         };
-        if let Some((at, amount)) = retaliation {
-            self.health = (self.health - amount).max(0.);
-            self.combat_fx.damage(
-                at,
-                floor(at) + 1.05,
-                amount,
-                (self.p - at).normalize_or_zero(),
-            );
-            self.say("同学被激怒了，正在反击".into());
+        for at in retaliation {
+            if self.can_reach_attacker(at, &scene.walls) {
+                self.take_hit(at, 8.);
+                self.say("同学被激怒了，正在反击".into());
+                if self.health <= 0. {
+                    break;
+                }
+            }
         }
     }
 }
+
+const COUNTER_RECOVERY: f32 = 0.26;
+pub(super) const COUNTER_TIME: f32 = 0.56;
 
 impl Alert {
     fn dodge_weight(&self) -> f32 {
@@ -458,26 +464,6 @@ impl Alert {
         if visible {
             self.danger = area.player;
         }
-        if self.hostile {
-            self.shield = (self.shield - dt * 3.2).max(0.);
-            if visible {
-                let toward = (area.player - p).normalize_or_zero();
-                self.who.face = toward.x.atan2(-toward.y);
-                let desired = if distance > 1.28 {
-                    toward * 3.15
-                } else {
-                    Vec2::ZERO
-                };
-                self.velocity = self.velocity.lerp(desired, 1. - (-dt * 7.5).exp());
-                let next = area.move_by(i, p, self.velocity * dt);
-                self.who.p = next;
-                self.stride += self.velocity.length() * dt * 2.8;
-                self.sprint = (self.velocity.length() / 3.15).clamp(0., 1.);
-            } else {
-                self.velocity *= (-dt * 2.4).exp();
-            }
-            return;
-        }
         let injured = self.hit_at.is_some();
         let mut push = Vec2::ZERO;
         if let Some(at) = self.hit_at {
@@ -488,7 +474,17 @@ impl Alert {
                 * (0.53 * self.force)
                 * (ease(elapsed / 0.24) - ease((elapsed - dt) / 0.24));
         }
-        if visible
+        self.attack_cooldown = (self.attack_cooldown - dt).max(0.);
+        self.counter = (self.counter - dt).max(0.);
+        let recovering = self.hit_at.is_some_and(|at| self.now - at < 0.40);
+        let engage = self.hostile && !recovering && visible;
+        if self.hostile && !visible && !recovering {
+            // Losing sight of the player must not freeze a student permanently.
+            self.hostile = false;
+        }
+        if !engage
+            && !recovering
+            && visible
             && let Some((face, weapon)) = windup
             && self.now - self.dodge_at > 1.3
             && distance < weapon.range() + 1.1
@@ -565,7 +561,20 @@ impl Alert {
             self.next_turn = self.now + 0.19;
         }
         let side_step = self.dodge_dir * (dodge * (2.2 + self.urgency));
-        let desired = (self.heading * speed + side_step).clamp_length_max(4.85);
+        let desired = if self.counter > 0. {
+            Vec2::ZERO
+        } else if engage {
+            if distance < 1.48
+                && self.attack_cooldown <= 0.
+                && to_player.dot(dir(self.who.face)) >= 0.84 * distance
+            {
+                self.counter = COUNTER_TIME;
+                self.attack_cooldown = 1.18;
+            }
+            to_player.normalize_or_zero() * ((distance - 1.18) * 5.).clamp(0., 3.15)
+        } else {
+            (self.heading * speed + side_step).clamp_length_max(4.85)
+        };
         self.velocity = self.velocity.lerp(desired, 1. - (-dt * 15.).exp());
         let next = area.move_by(i, p, push + self.velocity * dt);
         let moved = p.distance(next);
@@ -578,7 +587,11 @@ impl Alert {
         }
         self.who.p = next;
         let pace = (moved / dt).min(self.velocity.length());
-        let facing = if startled && injured {
+        let facing = if self.counter > 0. || (startled && injured) {
+            dir(self.who.face)
+        } else if engage {
+            to_player
+        } else if to_player == Vec2::ZERO {
             dir(self.who.face)
         } else if pace > 0.35 && !startled {
             self.velocity
@@ -599,7 +612,9 @@ impl Alert {
         let blend = 1. - (-dt * 11.).exp();
         self.stride += ((pace / 1.86).min(1.) - self.stride) * blend;
         self.sprint += (ease((pace - 1.05) / 3.) - self.sprint) * blend;
-        let protect = if startled || self.trapped > 0.25 {
+        let protect = if engage {
+            0.56
+        } else if startled || self.trapped > 0.25 {
             1.
         } else if fleeing {
             0.92 * ease((1.1 - age) / 0.85)
@@ -609,12 +624,80 @@ impl Alert {
             0.44 + 0.11 * (age * 4.).sin()
         };
         self.shield += (protect.max(dodge) - self.shield) * blend;
-        let glance = if fleeing || leaving {
+        let glance = if engage {
+            0.
+        } else if fleeing || leaving {
             let phase = (age + 0.07 * (i % 4) as f32) % 2.35;
             self.side * ease((phase - 0.72) / 0.24) * ease((1.56 - phase) / 0.38)
         } else {
             0.28 * (age * 2.6).sin()
         };
         self.glance += (glance - self.glance) * blend;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn struck() -> Game {
+        let target = student(0, 12.).p;
+        let mut game = Game {
+            p: target + Vec2::Y * 1.2,
+            time: 12.,
+            ..Default::default()
+        };
+        game.resolve_hit(Target::Student(0), game.p, 0., Weapon::Stick, &[]);
+        game
+    }
+
+    #[test]
+    fn counter_has_windup_can_miss_and_uses_a_bounded_walk_cycle() {
+        for fps in [20, 60, 144] {
+            for dodge in [true, false] {
+                let mut game = struck();
+                let scene = Scene::default();
+                let dt = 1. / fps as f32;
+                let mut started = None;
+                for _ in 0..(fps * 2) {
+                    game.time += dt;
+                    game.step_people(dt, &scene);
+                    let a = game.crowd.people[0].unwrap();
+                    assert!((0.0..=1.).contains(&a.stride));
+                    if a.counter > 0. && started.is_none() {
+                        assert_eq!(game.health, 100.);
+                        assert!(game.time >= 12.4);
+                        started = Some(game.time);
+                        if dodge {
+                            game.p.x += 2.;
+                        }
+                    }
+                    if started.is_some_and(|t| game.time - t > 0.38) {
+                        break;
+                    }
+                }
+                assert!(started.is_some(), "fps={fps}");
+                assert_eq!(game.health, if dodge { 100. } else { 92. });
+            }
+        }
+    }
+
+    #[test]
+    fn low_health_switches_from_retaliation_to_escape() {
+        let mut game = struck();
+        let scene = Scene::default();
+        let at = game.crowd.people[0].unwrap().who.p;
+        for _ in 0..2 {
+            game.resolve_hit(Target::Student(0), game.p, 0., Weapon::Stick, &[]);
+        }
+        for _ in 0..120 {
+            game.time += 1. / 60.;
+            game.step_people(1. / 60., &scene);
+        }
+        let a = game.crowd.people[0].unwrap();
+        assert_eq!(a.health, 28.);
+        assert!(!a.hostile && a.mode == Mode::Fleeing);
+        assert!(a.who.p.distance(at) > 2.);
+        assert_eq!(game.health, 100.);
     }
 }

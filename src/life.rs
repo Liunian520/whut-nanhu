@@ -799,7 +799,23 @@ impl Game {
                     )
                 });
             }
-            Service::Food(name) => self.say(format!("取餐成功   /   {name}")),
+            Service::Food(name) => {
+                if self.pursuit.is_some() {
+                    self.say("请先摆脱追捕".into());
+                } else if self.health >= 100. {
+                    self.say(format!("取餐成功   /   {name}"));
+                } else if self.time < self.next_meal {
+                    self.say(format!(
+                        "{} 秒后可再次恢复生命",
+                        (self.next_meal - self.time).ceil() as u32
+                    ));
+                } else {
+                    let gain = (100. - self.health).min(35.);
+                    self.health += gain;
+                    self.next_meal = self.time + 20.;
+                    self.say(format!("{name}   /   生命 +{gain:.0}"));
+                }
+            }
             Service::Shop(name) => self.say(format!("欢迎光临   /   {name}")),
         }
     }
@@ -813,6 +829,12 @@ impl Game {
         let msg = match svc {
             Service::Parcel(j) if self.parcels & (1 << j) != 0 => "本站包裹已取完".into(),
             Service::Parcel(j) => format!("G   取件    /    {}", PLACES[PARCELS[j]].name),
+            Service::Food(_) if self.pursuit.is_some() => "请先摆脱追捕".into(),
+            Service::Food(_) if self.health < 100. && self.time < self.next_meal => format!(
+                "{} 秒后可再次恢复生命",
+                (self.next_meal - self.time).ceil() as u32
+            ),
+            Service::Food(_) if self.health < 100. => "G   取餐恢复生命".into(),
             Service::Food(n) => format!("G   取餐    /    {n}"),
             Service::Shop(n) => format!("G   逛店    /    {n}"),
         };
@@ -1010,6 +1032,32 @@ pub fn staff(s: &mut Scene, cam: &Camera3D) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dining_halls_heal_between_chases_with_a_shared_cooldown() {
+        let mut g = Game {
+            health: 44.,
+            ..Default::default()
+        };
+        let counter = |i: usize| PLACES[i].center + pt(0., PLACES[i].depth * 0.5 - 15.);
+        g.p = counter(HALLS[0]);
+        g.bike = true;
+        g.interact();
+        assert_eq!(g.health, 44.);
+        g.bike = false;
+        g.pursuit = Some(incident::Pursuit::new(g.p, &[]));
+        g.interact();
+        assert_eq!(g.health, 44.);
+        g.pursuit = None;
+        g.interact();
+        assert_eq!(g.health, 79.);
+        g.p = counter(HALLS[1]);
+        g.time = 19.99;
+        g.interact();
+        assert_eq!(g.health, 79.);
+        g.time = 20.;
+        g.interact();
+        assert_eq!(g.health, 100.);
+    }
     #[test]
     fn doorways_lead_to_each_counter_and_pickups_are_independent() {
         let s = world();

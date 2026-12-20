@@ -75,7 +75,8 @@ pub fn person(s: &mut Scene, p: Vec2, y: f32, yaw: f32, walk: (f32, f32), ride: 
         }
         _ => None,
     };
-    let guard = shirt == incident::GUARD;
+    let police = shirt == incident::POLICE;
+    let guard = shirt == incident::GUARD || police;
     let hero = shirt == 0xff673a;
     let shirt = match shirt {
         0xff673a => 0x8d4932,
@@ -594,7 +595,7 @@ pub fn person(s: &mut Scene, p: Vec2, y: f32, yaw: f32, walk: (f32, f32), ride: 
                 vec3(side * 0.119, 1.075, -0.104),
                 0.028,
                 0.022,
-                0xc7cb53,
+                if police { 0x6ea1ca } else { 0xc7cb53 },
                 6,
             );
             s.cube(side * 0.096, 1.235, -0.161, 0.082, 0.038, 0.022, 0xe0e1cf);
@@ -602,7 +603,7 @@ pub fn person(s: &mut Scene, p: Vec2, y: f32, yaw: f32, walk: (f32, f32), ride: 
         s.loft(
             0.,
             &[(1.058, 0., 0.207, 0.158), (1.117, 0., 0.201, 0.148)],
-            0xc9ce67,
+            if police { 0x151e2c } else { 0xc9ce67 },
             12,
         );
         s.cube(0., 1.72, -0.191, 0.04, 0.042, 0.011, 0xe8cb86);
