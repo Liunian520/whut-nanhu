@@ -1,7 +1,8 @@
-//! Non-graphic, fictional campus events. Timing uses simulation seconds.
+//! Fictional campus events. Timing uses simulation seconds.
 use super::*;
 use street::{POSTS, door, mark, pose};
 pub const GUARD: u32 = 0x273b4d;
+pub const POLICE: u32 = 0x17305b;
 const COUNT: usize = 93 + life::LOCALS;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -153,6 +154,13 @@ impl Weapon {
 }
 
 pub const SWING_TIME: f32 = 0.58;
+
+pub(super) fn counter_pose(remaining: f32) -> (f32, f32) {
+    let t = crowd::COUNTER_TIME - remaining;
+    let load = traversal::ease(t / 0.17) * traversal::ease((0.30 - t) / 0.13);
+    let extend = traversal::ease((t - 0.17) / 0.13) * traversal::ease(remaining / 0.26);
+    (load, extend)
+}
 const GUARD_RADIUS: f32 = 0.25;
 
 // Bend the elbow and slide the grip forward for a shorter swing at close range.
@@ -197,6 +205,8 @@ impl ContactSpace<'_> {
     }
 }
 
+mod patrol;
+
 pub struct Pursuit {
     post: usize,
     pub guard: Vec2,
@@ -206,10 +216,9 @@ pub struct Pursuit {
     last_target: Vec2,
     pub caught: f32,
     pub health: f32,
-    pub police_car: bool,
+    cruiser: Option<patrol::Cruiser>,
     pub armed: bool,
     shot: bool,
-    fire_cooldown: f32,
     return_fire: bool,
     stun: f32,
     guard_attack: f32,
@@ -223,6 +232,7 @@ pub struct Pursuit {
     run: f32,
     closest: f32,
     escape: f32,
+    hidden: f32,
 }
 impl Pursuit {
     pub fn new(player: Vec2, w: &[Block]) -> Self {
@@ -234,20 +244,6 @@ impl Pursuit {
             })
             .unwrap();
         Self::dispatch(post, player, w)
-    }
-    pub fn dispatch_police(player: Vec2, w: &[Block]) -> Self {
-        let post = (0..POSTS.len())
-            .min_by(|&a, &b| {
-                door(a)
-                    .distance_squared(player)
-                    .total_cmp(&door(b).distance_squared(player))
-            })
-            .unwrap();
-        let mut chase = Self::dispatch(post, player, w);
-        chase.police_car = true;
-        chase.armed = true;
-        chase.run = 1.;
-        chase
     }
     fn dispatch(post: usize, player: Vec2, w: &[Block]) -> Self {
         // The kiosk interior is deliberately solid for navigation.
@@ -261,10 +257,9 @@ impl Pursuit {
             last_target: player,
             caught: 0.,
             health: 100.,
-            police_car: false,
+            cruiser: None,
             armed: false,
             shot: false,
-            fire_cooldown: 0.,
             return_fire: false,
             stun: 0.,
             guard_attack: 0.,
@@ -278,6 +273,7 @@ impl Pursuit {
             run: 0.,
             closest: guard.distance(player),
             escape: 0.,
+            hidden: 0.,
         };
         chase.plan(w, player, Vec2::ZERO);
         chase
@@ -374,7 +370,6 @@ impl Pursuit {
         let flash = self.hit_flash;
         self.hit_flash = (flash - dt).max(0.);
         self.attack_cooldown = (self.attack_cooldown - dt).max(0.);
-        self.fire_cooldown = (self.fire_cooldown - dt).max(0.);
         let old = self.guard;
         if self.stun > 0. {
             self.stun = (self.stun - dt).max(0.);
@@ -410,11 +405,14 @@ impl Pursuit {
             let distance = self.guard.distance(player);
             // Turn before striking instead of running straight through the
             // wind-up distance just because the player came from behind.
-            if distance > Weapon::Stick.range()
+            if self.in_car() {
+                self.drive(dt, player, space);
+            } else if self.armed
+                || distance > Weapon::Stick.range()
                 || self.attack_cooldown > 0.
                 || !space.reachable(player, self.guard)
             {
-                let chase_speed = if self.police_car { 9.2 } else { 3.85 };
+                let chase_speed = self.foot_speed();
                 self.advance((dt * chase_speed).min(distance), space.walls);
                 if self.guard != old
                     && distance < 18.
@@ -430,19 +428,19 @@ impl Pursuit {
             } else {
                 self.guard - old
             };
-            if delta.length_squared() > 0.000001 {
+            if !self.in_car() && delta.length_squared() > 0.000001 {
                 let turn = delta.x.atan2(-delta.y) - self.heading;
                 self.heading += turn.sin().atan2(turn.cos()).clamp(-dt * 11., dt * 11.);
             }
         }
         // Being pushed back must not drive the forward running cycle.
-        let travel = if flash > 0. {
+        let travel = if flash > 0. || self.in_car() || old.distance(self.guard) > 1. {
             0.
         } else {
             old.distance(self.guard)
         };
         self.stride += travel * 2.86;
-        let chase_speed = if self.police_car { 9.2 } else { 3.85 };
+        let chase_speed = self.foot_speed();
         self.run += ((travel / (dt * chase_speed).max(0.0001)).min(1.) - self.run)
             * (1. - (-16. * dt).exp());
         let distance = self.guard.distance(player);
@@ -453,12 +451,12 @@ impl Pursuit {
             0.
         };
         if self.armed
-            && self.fire_cooldown <= 0.
+            && self.return_fire
+            && self.health > 0.
             && self.stun <= 0.
-            && (self.return_fire || distance <= 14.)
-            && space.reachable(self.guard, player)
+            && distance <= 14.
+            && space.reachable(player, self.guard)
         {
-            self.fire_cooldown = 1.45;
             self.shot = true;
             self.caught = 0.001;
             *health = 0.;
@@ -471,7 +469,8 @@ impl Pursuit {
         {
             if distance < 1.24 {
                 self.caught = 0.001;
-            } else if self.guard_attack <= 0.
+            } else if !self.armed
+                && self.guard_attack <= 0.
                 && self.attack_cooldown <= 0.
                 && (player - self.guard).dot(dir(self.heading)) > 0.90 * distance
             {
@@ -495,6 +494,8 @@ impl Pursuit {
         }
         self.stun = if self.health <= 0. {
             2.4
+        } else if self.armed {
+            0.34
         } else {
             weapon.stun()
         };
@@ -507,19 +508,37 @@ impl Pursuit {
             * if weapon == Weapon::Stick { 0.42 } else { 0.18 };
         true
     }
-    pub fn status(&self, player: Vec2) -> String {
-        if self.shot {
-            "警察已举枪".to_owned()
-        } else if self.health <= 0. {
-            "保安倒地".to_owned()
+    fn foot_speed(&self) -> f32 {
+        if self.armed { 5.15 } else { 3.85 }
+    }
+    pub fn who(&self) -> &'static str {
+        if self.in_car() {
+            "警车"
+        } else if self.armed {
+            "警察"
+        } else {
+            "保安"
+        }
+    }
+    pub fn escape_progress(&self) -> f32 {
+        (self.escape / 4.).max(self.hidden / 6.).clamp(0., 1.)
+    }
+    pub fn status(&self) -> String {
+        if self.hidden / 6. > self.escape / 4. {
+            format!("已藏好   保持 {} 秒", (6. - self.hidden).ceil() as u8)
         } else if self.escape > 0. {
             format!("脱身还需 {} 秒", (4. - self.escape).ceil() as u8)
+        } else if self.return_fire {
+            "警察已举枪   快找掩护".into()
         } else if self.stun > 0. {
-            "保安眩晕".to_owned()
+            "保安眩晕   快拉开距离".into()
         } else if self.guard_attack > 0. {
-            "注意躲避".to_owned()
+            "注意攻击   立即侧闪".into()
         } else {
-            format!("保安 {:.0} 米", self.guard.distance(player))
+            format!(
+                "拉开至 {:.0} 米   保持 4 秒",
+                (self.closest + 12.).max(45.).floor() + 1.
+            )
         }
     }
     fn pose(&self) -> Ride {
@@ -542,6 +561,8 @@ impl Pursuit {
                 )
                 .with_baton(),
             )
+        } else if self.armed {
+            Ride::Walk
         } else if self.guard_attack > 0. {
             Ride::Action(traversal::Pose::guard_attack(
                 1. - self.guard_attack / SWING_TIME,
@@ -559,6 +580,10 @@ impl Pursuit {
                 self.caught,
                 if self.shot {
                     "袭警后被警察击毙"
+                } else if health <= 0. {
+                    "生命耗尽"
+                } else if self.armed {
+                    "你已被警察抓获"
                 } else {
                     "你已被保安抓获"
                 },
@@ -573,7 +598,16 @@ impl Pursuit {
                 Color::new(0.12, 0.065, 0.07, 0.94),
             );
             draw_rectangle(x - w * 0.5, 28., 4., 78., c(0xed7744));
-            label(font, "已被保安抓获", x, 56., 20, c(0xffcc9e), true);
+            let reason = if self.shot {
+                "袭警后被警察击毙"
+            } else if health <= 0. {
+                "生命耗尽"
+            } else if self.armed {
+                "已被警察抓获"
+            } else {
+                "已被保安抓获"
+            };
+            label(font, reason, x, 56., 20, c(0xffcc9e), true);
             label(
                 font,
                 &format!("剩余生命 {:.0}    ·    装备 {}", health, weapon.label()),
@@ -587,7 +621,7 @@ impl Pursuit {
     }
 }
 
-fn end_screen(font: &Font, caught: f32, reason: &str) {
+pub(super) fn end_screen(font: &Font, caught: f32, reason: &str) {
     let (x, y) = (screen_width() * 0.5, screen_height() * 0.5);
     draw_rectangle(0., 0., x * 2., y * 2., Color::new(0.047, 0.05, 0.069, 0.84));
     let w = (x * 1.85).min(554.);
@@ -795,26 +829,29 @@ impl Flight {
         }
     }
     fn draw(&self, s: &mut Scene) {
-        let p = self.student.p;
-        let recover = ((self.rest - 0.65) / 1.03).clamp(0., 1.);
+        Self::draw_landing(s, self.student, self.age, self.h, self.rest);
+    }
+    fn draw_landing(s: &mut Scene, student: Student, age: f32, height: f32, rest: f32) {
+        let p = student.p;
+        let recover = ((rest - 0.65) / 1.03).clamp(0., 1.);
         let stand = recover * recover * (3. - 2. * recover);
-        let rot = (self.age * 3.4).min(1.41) * (1. - stand);
-        let brace = (self.age * 8.).min(1.) * (1. - stand);
+        let rot = (age * 3.4).min(1.41) * (1. - stand);
+        let brace = (age * 8.).min(1.) * (1. - stand);
         let bend = (stand * PI).sin() * 0.82;
         let first = mark(s);
         person(
             s,
             p,
             0.,
-            self.student.face,
-            (self.age * 6., 0.),
+            student.face,
+            (age * 6., 0.),
             Ride::Action(traversal::Pose::recoil(brace, bend)),
-            self.student.color,
+            student.color,
         );
         let center = xyz(p, 0.9);
-        let axis = xyz(dir(self.student.face).perp(), 0.);
+        let axis = xyz(dir(student.face).perp(), 0.);
         let rotation = Quat::from_axis_angle(axis, -rot)
-            * Quat::from_rotation_y(0.29 * brace * (self.age.min(1.) * 4.).sin());
+            * Quat::from_rotation_y(0.29 * brace * (age.min(1.) * 4.).sin());
         // Use the lowest joint or piece of clothing as the support point during
         // landing and recovery. A fixed pivot lets the hands penetrate the ground.
         let low = s.parts[first.0..]
@@ -829,8 +866,8 @@ impl Flight {
             + residence::courtyard_height(p)
             + 0.036;
         let flying = 0.64 * (1. - rot.cos());
-        let airborne = (self.h / 0.42).min(1.);
-        let lift = self.h - (low - floor) * (1. - airborne) - flying.min(low - floor) * airborne;
+        let airborne = (height / 0.42).min(1.);
+        let lift = height - (low - floor) * (1. - airborne) - flying.min(low - floor) * airborne;
         pose(s, first, center, rotation, Vec3::Y * lift);
     }
 }
@@ -968,6 +1005,52 @@ impl Incident {
     }
 }
 impl Game {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn demo_police(&mut self, scene: &Scene) {
+        self.foot_step(1. / 60., false, false);
+        let space = ContactSpace {
+            walls: &scene.walls,
+            solids: &self.motion.solids,
+            feet: self.h,
+        };
+        self.pursuit = Some(Pursuit::dispatch_police(self.p, space));
+        for _ in 0..24 {
+            self.time += 1. / 60.;
+            self.pursuit_step(1. / 60., &scene.walls);
+        }
+    }
+    pub(super) fn can_reach_attacker(&self, at: Vec2, walls: &[Block]) -> bool {
+        !self.driving
+            && !self.wildlife.watching
+            && !self.event_active()
+            && ContactSpace {
+                walls,
+                solids: &self.motion.solids,
+                feet: self.h + street::ground(self.p),
+            }
+            .reachable(self.p, at)
+    }
+    pub(super) fn take_hit(&mut self, from: Vec2, amount: f32) {
+        let loss = self.health.min(amount);
+        self.health -= loss;
+        if loss > 0. {
+            self.combat_fx.damage(
+                self.p,
+                self.h + street::ground(self.p) + 1.06 - self.motion.immersion(),
+                loss,
+                self.p - from,
+            );
+        }
+        if self.health <= 0. && !self.event_active() {
+            self.downed = 0.001;
+            self.velocity = Vec2::ZERO;
+            self.attack_timer = 0.;
+            self.thrown = None;
+            self.dodge_timer = 0.;
+            self.vehicle_action = None;
+            self.vehicle_pending = None;
+        }
+    }
     pub fn start_attack(&mut self) {
         if self.bike
             || self.driving
@@ -1008,8 +1091,10 @@ impl Game {
                 .animal_position(i, self.time + after)
                 .map(|(p, _)| p),
             Target::Post(i) => self.pursuit.is_none().then(|| door(i)),
-            Target::Guard => self.pursuit.as_ref().map(|g| {
-                g.guard + dir(g.heading) * (after * 3.85 * g.run).min(g.guard.distance(self.p))
+            Target::Guard => self.pursuit.as_ref().filter(|g| !g.in_car()).map(|g| {
+                g.guard
+                    + dir(g.heading)
+                        * (after * g.foot_speed() * g.run).min(g.guard.distance(self.p))
             }),
         }
     }
@@ -1080,7 +1165,7 @@ impl Game {
         let first = self.pursuit.is_none();
         match target {
             Target::Student(i) => {
-                let amount = weapon.damage();
+                let amount = weapon.damage().min(self.crowd.health(i).unwrap_or(100.));
                 self.crowd
                     .alarm(Some(i), self.time, origin, pos, weapon, space);
                 let remaining = self.crowd.damage(i, amount);
@@ -1090,8 +1175,8 @@ impl Game {
                     amount,
                     (pos - origin).normalize_or_zero(),
                 );
-                if remaining <= 0. {
-                    self.pursuit = Some(Pursuit::dispatch_police(self.p, w));
+                if remaining <= 0. && !self.pursuit.as_ref().is_some_and(|p| p.armed) {
+                    self.pursuit = Some(Pursuit::dispatch_police(self.p, space));
                 } else if first {
                     self.pursuit = Some(Pursuit::new(self.p, w));
                 }
@@ -1101,14 +1186,16 @@ impl Game {
                     } else if first {
                         "命中同学，保安正在追赶"
                     } else {
-                        "命中同学，注意躲避保安"
+                        "命中同学，注意躲避追捕"
                     }
                     .into(),
                 );
             }
             Target::Animal(i) => {
-                let amount = weapon.damage();
-                self.wildlife.damage_animal(i, amount);
+                let amount = weapon
+                    .damage()
+                    .min(self.wildlife.animal_health(i).unwrap_or(100.));
+                let remaining = self.wildlife.damage_animal(i, amount);
                 self.combat_fx.damage(
                     pos,
                     floor(pos) + 0.34,
@@ -1117,17 +1204,27 @@ impl Game {
                 );
                 self.crowd
                     .alarm(None, self.time, origin, pos, weapon, space);
-                self.say("动物受伤并发怒了".into());
+                self.say(
+                    if remaining > 0. {
+                        "动物受伤并发怒了"
+                    } else {
+                        "动物已倒下"
+                    }
+                    .into(),
+                );
             }
             Target::Guard | Target::Post(_) => {
                 if let Target::Post(i) = target {
                     self.pursuit = Some(Pursuit::dispatch(i, self.p, w));
                 }
                 let delta = pos - origin;
+                let amount = self
+                    .pursuit
+                    .as_ref()
+                    .map_or(0., |p| weapon.damage().min(p.health));
                 if let Some(chase) = &mut self.pursuit
                     && chase.strike(origin, delta.x.atan2(-delta.y), weapon, space)
                 {
-                    let amount = weapon.damage();
                     let defeated = chase.health <= 0.;
                     self.combat_fx.damage(
                         pos,
@@ -1137,11 +1234,15 @@ impl Game {
                     );
                     self.crowd
                         .alarm(None, self.time, origin, pos, weapon, space);
-                    self.say(if defeated {
-                        "保安倒地".into()
+                    let police = chase.armed;
+                    if defeated {
+                        self.pursuit = Some(Pursuit::dispatch_police(self.p, space));
+                        self.say("警车已出动".into());
+                    } else if police {
+                        self.say("袭警   /   警察准备还击".into());
                     } else {
-                        "保安暂时眩晕，快拉开距离".into()
-                    });
+                        self.say("保安暂时眩晕，快拉开距离".into());
+                    }
                 }
             }
         }
@@ -1266,32 +1367,46 @@ impl Game {
                 solids: &self.motion.solids,
                 feet: self.h,
             };
-            let before = self.health;
-            pursuit.step(dt, self.p, self.velocity, space, &mut self.health);
+            let mut health = self.health;
+            pursuit.step(dt, self.p, self.velocity, space, &mut health);
+            // Concealment requires real cover. A height mismatch, a jump or
+            // simply being out of striking range does not break line of sight.
+            let hidden = self.motion.stance != traversal::Stance::Stand
+                && self.motion.grounded
+                && self.motion.water <= 0.12
+                && self.p.distance_squared(pursuit.guard) > 36.
+                && (!clear_segment(w, self.p, pursuit.guard, 0.)
+                    || space.solids.iter().any(|s| {
+                        s.between(self.p, pursuit.guard, self.h.max(floor(pursuit.guard)))
+                    }));
+            pursuit.hidden = if hidden { pursuit.hidden + dt } else { 0. };
             (
                 pursuit.guard,
                 pursuit.caught,
-                pursuit.escape,
-                (self.health < before).then_some(before - self.health),
+                pursuit.escape_progress(),
+                (health < self.health).then_some(self.health - health),
             )
         };
+        let police = pursuit.armed;
         if let Some(amount) = amount {
-            self.combat_fx.damage(
-                guard,
-                floor(guard) + 1.22,
-                amount,
-                (self.p - guard).normalize_or_zero(),
-            );
-            self.say(format!("保安攻击，生命 -{:.0}", amount));
+            self.take_hit(guard, amount);
+            self.say(format!("受到攻击，生命 -{:.0}", amount));
         }
         if caught > 0. {
             self.velocity = Vec2::ZERO;
             self.attack_timer = 0.;
             self.thrown = None;
             self.dodge_timer = 0.;
-        } else if escape >= 4. {
+        } else if escape >= 1. {
             self.pursuit = None;
-            self.say("已摆脱保安追捕".into());
+            self.say(
+                if police {
+                    "已摆脱警察追捕"
+                } else {
+                    "已摆脱保安追捕"
+                }
+                .into(),
+            );
         }
     }
     pub fn contacts(&mut self, old: Vec2, dt: f32, w: &[Block]) {
@@ -1315,6 +1430,9 @@ impl Game {
             self.say("设施损坏   /   注意减速".into());
         }
         for i in 0..COUNT {
+            if self.crowd.dead(i) {
+                continue;
+            }
             let who = self.crowd.walker(i, self.time);
             if self.p.distance_squared(who.p) > 20. {
                 continue;
@@ -1356,7 +1474,7 @@ impl Game {
             self.yaw += d.sin().atan2(d.cos()) * (1. - (-dt * 5.2).exp());
         }
         if incident.caught >= 4.2 || (incident.caught >= 0.64 && enter) {
-            *self = Self::default();
+            self.reset_round(false);
         }
     }
     pub fn event_tick(&mut self, dt: f32, w: &[Block], enter: bool) {
@@ -1382,6 +1500,11 @@ impl Game {
             }
             let who = self.crowd.walker(i, self.time);
             if in_sight(who.p) {
+                if self.crowd.dead(i) {
+                    let at = self.crowd.people[i].and_then(|a| a.hit_at).unwrap_or(0.);
+                    Flight::draw_landing(s, who, (self.time - at).clamp(0., 0.6), 0., 0.);
+                    continue;
+                }
                 let (stride, ride) = self.crowd.motion(i);
                 person(
                     s,
@@ -1435,35 +1558,17 @@ impl Game {
                     Ride::Ready(Weapon::Stick),
                     GUARD,
                 );
-                if let Some(pursuit) = &self.pursuit
-                    && pursuit.post == i
-                {
-                    health_bar(
-                        s,
-                        pursuit.guard,
-                        floor(pursuit.guard) + 1.98,
-                        pursuit.health,
-                    );
-                }
             }
         }
+        if let Some(car) = self.pursuit.as_ref().and_then(|p| p.cruiser.as_ref())
+            && in_sight(car.center)
+        {
+            car.draw(s, self.time);
+        }
         if let Some(pursuit) = &self.pursuit
+            && !pursuit.in_car()
             && in_sight(pursuit.guard)
         {
-            if pursuit.police_car {
-                car(
-                    s,
-                    pursuit.guard - dir(pursuit.heading) * 1.15,
-                    pursuit.heading,
-                    if (self.time * 8.).sin() > 0. {
-                        0x274b62
-                    } else {
-                        0x8f3140
-                    },
-                    false,
-                    self.time * 18.,
-                );
-            }
             person(
                 s,
                 pursuit.guard,
@@ -1471,7 +1576,7 @@ impl Game {
                 pursuit.heading,
                 (pursuit.stride, pursuit.run),
                 pursuit.pose(),
-                GUARD,
+                if pursuit.armed { POLICE } else { GUARD },
             );
             health_bar(
                 s,
@@ -1731,11 +1836,185 @@ mod tests {
         assert!(saw_windup && health < 100.);
     }
     #[test]
+    fn police_drive_and_exit_on_open_campus_approaches() {
+        let scene = world();
+        for i in [0, 2, 3, 4, 5] {
+            let mut game = Game {
+                p: door(i) + Vec2::Y * 21.,
+                ..Default::default()
+            };
+            game.nearby_solids(&scene);
+            game.demo_police(&scene);
+            assert!(game.pursuit.as_ref().unwrap().in_car());
+            for _ in 0..160 {
+                game.nearby_solids(&scene);
+                game.pursuit_step(0.05, &scene.walls);
+                if game.event_active() {
+                    break;
+                }
+            }
+            let p = game.pursuit.unwrap();
+            assert!(
+                !p.in_car() && p.caught > 0. && !p.shot,
+                "post {i}: {:?}, {:?}",
+                p.guard,
+                p.way
+            );
+        }
+    }
+    #[test]
+    fn police_stop_and_arrest_without_unprovoked_fire() {
+        let player = door(1) + Vec2::Y * 34.;
+        let mut g = Game {
+            p: player,
+            ..Default::default()
+        };
+        let mut chase = Pursuit::dispatch_police(g.p, space(&[]));
+        let start = chase.guard;
+        assert!(chase.in_car());
+        let mut parked = None;
+        for _ in 0..700 {
+            let mut local = Vec::new();
+            if let Some(car) = chase.parked_car() {
+                assert_eq!(*parked.get_or_insert(car.p), car.p);
+                assert!(!car.overlaps(chase.guard, GUARD_RADIUS, 0.1, 1.8));
+                local.push(car);
+            }
+            chase.step(
+                1. / 60.,
+                player,
+                Vec2::ZERO,
+                ContactSpace {
+                    solids: &local,
+                    ..space(&[])
+                },
+                &mut g.health,
+            );
+            if chase.caught > 0. {
+                break;
+            }
+        }
+        assert!(parked.is_some_and(|p| p.distance(start) > 10.));
+        assert!(chase.caught > 0. && !chase.shot && g.health == 100.);
+    }
+    #[test]
+    fn narrow_gate_forces_a_stop_before_the_cruiser_crosses_it() {
+        let p = door(1);
+        let player = p + Vec2::Y * 42.;
+        let walls = [-1., 1.].map(|sign| Block {
+            p: p + pt(sign * 5.65, 16.),
+            r: pt(5., 0.05),
+        });
+        let mut chase = Pursuit::dispatch_police(player, space(&walls));
+        let mut health = 100.;
+        assert!(chase.in_car());
+        for _ in 0..180 {
+            chase.step(0.02, player, Vec2::ZERO, space(&walls), &mut health);
+            if let Some(car) = chase.parked_car() {
+                assert!(car.p.y < p.y + 14.);
+                assert!(clear(&walls, car.p, 2.3));
+                return;
+            }
+        }
+        panic!("cruiser did not park");
+    }
+    #[test]
+    fn police_cannot_shoot_through_a_wall_or_up_to_another_floor() {
+        let wall = [Block {
+            p: pt(0., -3.),
+            r: pt(4., 0.08),
+        }];
+        let mut police = Pursuit::new(Vec2::ZERO, &[]);
+        police.armed = true;
+        police.return_fire = true;
+        police.guard = pt(0., -5.);
+        let mut health = 100.;
+        for ctx in [
+            space(&wall),
+            ContactSpace {
+                feet: 3.,
+                ..space(&[])
+            },
+        ] {
+            police.step(0.02, Vec2::ZERO, Vec2::ZERO, ctx, &mut health);
+            assert_eq!(health, 100.);
+            assert!(!police.shot);
+        }
+    }
+    #[test]
+    fn guard_defeat_dispatches_a_live_pursuer_and_last_hit_is_clamped() {
+        let mut g = Game {
+            p: door(1) + Vec2::Y,
+            ..Default::default()
+        };
+        let mut guard = Pursuit::new(g.p, &[]);
+        guard.health = 5.;
+        g.pursuit = Some(guard);
+        g.resolve_hit(Target::Guard, g.p, 0., Weapon::Stick, &[]);
+        let police = g.pursuit.as_ref().unwrap();
+        assert!(police.armed && police.health == 100.);
+        assert_eq!(g.combat_fx.numbers[0].amount, 5.);
+    }
+    #[test]
+    fn lethal_player_damage_outside_a_chase_ends_and_resets_the_round() {
+        let mut g = Game {
+            p: pt(9., 7.),
+            health: 3.,
+            ..Default::default()
+        };
+        g.take_hit(g.p + Vec2::X, 7.);
+        assert_eq!(g.health, 0.);
+        assert!(g.event_active());
+        assert_eq!(g.combat_fx.numbers[0].amount, 3.);
+        assert_eq!(g.combat_fx.numbers[0].p.xz(), g.p);
+        g.step_ending(0.7, true);
+        assert!(g.event_active());
+        g.step_ending(0., true);
+        assert!(!g.event_active());
+        assert_eq!(g.p, START);
+        assert_eq!(g.health, 100.);
+    }
+    #[test]
+    fn hiding_needs_six_continuous_seconds_behind_cover() {
+        let mut g = Game {
+            p: Vec2::ZERO,
+            ..Default::default()
+        };
+        let mut chase = Pursuit::new(g.p, &[]);
+        chase.guard = pt(0., -12.);
+        chase.stun = 40.;
+        g.pursuit = Some(chase);
+        g.motion.grounded = true;
+        let wall = [Block {
+            p: pt(0., -3.),
+            r: pt(4., 0.08),
+        }];
+        for _ in 0..130 {
+            g.pursuit_step(0.05, &wall);
+        }
+        assert_eq!(g.pursuit.as_ref().unwrap().escape_progress(), 0.);
+        g.change_stance(traversal::Stance::Squat);
+        for _ in 0..80 {
+            g.pursuit_step(0.05, &wall);
+        }
+        assert!(g.pursuit.as_ref().unwrap().escape_progress() > 0.6);
+        g.pursuit_step(0.05, &[]);
+        assert_eq!(g.pursuit.as_ref().unwrap().escape_progress(), 0.);
+        g.change_stance(traversal::Stance::Crawl);
+        for _ in 0..119 {
+            g.pursuit_step(0.05, &wall);
+        }
+        assert!(g.pursuit.is_some());
+        for _ in 0..2 {
+            g.pursuit_step(0.05, &wall);
+        }
+        assert!(g.pursuit.is_none());
+    }
+    #[test]
     fn armed_police_returns_fire_after_being_attacked() {
         let player = Vec2::ZERO;
         let mut chase = Pursuit::new(player, &[]);
         chase.armed = true;
-        chase.police_car = true;
         chase.guard = pt(0., -1.48);
         let mut health = 100.;
         assert!(chase.strike(player, 0., Weapon::Stick, space(&[])));

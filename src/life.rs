@@ -744,13 +744,23 @@ pub fn build(s: &mut Scene) {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Service {
     Parcel(usize),
+    Recipient(usize),
     Food(&'static str),
-    Shop(&'static str),
+    Shop(usize),
 }
 impl Game {
     pub fn nearby(&self) -> Option<Service> {
-        if self.bird || self.incident.is_some() {
+        if self.bird
+            || self.event_active()
+            || self.wildlife.watching
+            || self.motion.climbing()
+            || self.vy != 0.
+            || (self.h - traversal::surface_height(self.p, 99.)).abs() > 0.42
+        {
             return None;
+        }
+        if let Some(j) = self.recipient_nearby() {
+            return Some(Service::Recipient(j));
         }
         for (j, i) in PARCELS.into_iter().enumerate() {
             let d = self.p - PLACES[i].center;
@@ -768,65 +778,204 @@ impl Game {
                 return Some(Service::Food(menu(i).1[window]));
             }
         }
-        for (i, &(name, _)) in SHOPS.iter().enumerate() {
+        for i in 0..SHOPS.len() {
             let side = if i < 12 { 1. } else { -1. };
             let x = 442. + (i % 12) as f32 * SHOP_STEP;
             if (self.p.x - x).abs() < 5.85 && (15.3..=18.9).contains(&((94. - self.p.y) * side)) {
-                return Some(Service::Shop(name));
+                return Some(Service::Shop(i));
             }
         }
         None
+    }
+    fn unavailable(&self, svc: Service) -> Option<String> {
+        match svc {
+            _ if self.pursuit.is_some() => Some("请先摆脱追捕".into()),
+            Service::Parcel(j) if self.parcels & 1 << j != 0 => Some("本站包裹已取完".into()),
+            Service::Food(_) if self.health < 100. && self.time < self.next_meal => Some(format!(
+                "{} 秒后可再次恢复生命",
+                (self.next_meal - self.time).ceil() as u32
+            )),
+            Service::Shop(i) if self.stamps & (1 << i) != 0 => {
+                Some(format!("{}   /   已集章", SHOPS[i].0))
+            }
+            _ => None,
+        }
+    }
+    pub fn request_interaction(&mut self) {
+        if self.vehicle_action_active()
+            || self.event_active()
+            || self.attack_timer > 0.
+            || self.dodge_timer > 0.
+            || self.library_action()
+        {
+            return;
+        }
+        let Some(service) = self.nearby() else {
+            if self.pursuit.is_none()
+                && !self.bird
+                && self.delivery_place().is_some_and(|i| PARCELS.contains(&i))
+                && let Some(kind) = self.current_vehicle()
+                && self
+                    .delivery_goal()
+                    .is_some_and(|goal| goal.distance(self.p) < 4.)
+            {
+                self.begin_vehicle_action(kind, false);
+                self.say("已到驿站   /   下车后到柜台按 G".into());
+            } else if self.pursuit.is_none() && !self.bird {
+                self.say("请靠近柜台或收件同学再按 G".into());
+            }
+            return;
+        };
+        if let Some(message) = self.unavailable(service) {
+            self.say(message);
+            return;
+        }
+        if let Some(kind) = self.current_vehicle() {
+            self.begin_vehicle_action(kind, false);
+            if let Some(action) = &mut self.vehicle_action {
+                action.service = Some(service);
+            }
+            self.say("下车办理中".into());
+            return;
+        }
+        self.interact();
     }
     pub fn interact(&mut self) {
         let Some(svc) = self.nearby() else {
             return;
         };
+        if let Some(message) = self.unavailable(svc) {
+            self.say(message);
+            return;
+        }
         if self.bike || self.driving {
             self.say("请下车后再办理".into());
             return;
         }
         match svc {
-            Service::Parcel(j) => {
-                let taken = self.parcels & (1 << j) != 0;
-                self.parcels |= 1 << j;
-                self.say(if taken {
-                    "本站包裹已取完".into()
+            Service::Parcel(j) => self.collect_parcel(j),
+            Service::Recipient(j) => self.hand_over(j),
+            Service::Food(name) => {
+                if self.health >= 100. {
+                    self.say(format!("取餐成功   /   {name}"));
+                } else {
+                    let gain = (100. - self.health).min(35.);
+                    self.health += gain;
+                    self.next_meal = self.time + 20.;
+                    self.say(format!("{name}   /   生命 +{gain:.0}"));
+                }
+            }
+            Service::Shop(i) => {
+                self.stamps |= 1 << i;
+                self.say(if self.stamps.count_ones() as usize == SHOPS.len() {
+                    "东门探店达人   /   全部印章已集齐".into()
                 } else {
                     format!(
-                        "已取件   /   {}     {} / 2",
-                        PLACES[PARCELS[j]].name,
-                        self.parcels.count_ones()
+                        "{}   /   集章成功   {} / {}",
+                        SHOPS[i].0,
+                        self.stamps.count_ones(),
+                        SHOPS.len()
                     )
                 });
             }
-            Service::Food(name) => self.say(format!("取餐成功   /   {name}")),
-            Service::Shop(name) => self.say(format!("欢迎光临   /   {name}")),
         }
     }
-    pub fn prompt(&self, font: &Font) {
-        if self.ttl > 0. || self.map {
+    // The rows run west to east just as they do on the full campus map.
+    pub fn shop_book(&self, font: &Font) {
+        let cols = SHOPS.len() / 2;
+        if self.trial
+            || self.bird
+            || self.pursuit.is_some()
+            || !(429. ..=603.).contains(&self.p.x)
+            || (self.p.y - 94.).abs() > 23.
+            || screen_width() < 820.
+            || screen_height() < 535.
+        {
             return;
         }
-        let Some(svc) = self.nearby() else {
-            return;
-        };
-        let msg = match svc {
-            Service::Parcel(j) if self.parcels & (1 << j) != 0 => "本站包裹已取完".into(),
-            Service::Parcel(j) => format!("G   取件    /    {}", PLACES[PARCELS[j]].name),
-            Service::Food(n) => format!("G   取餐    /    {n}"),
-            Service::Shop(n) => format!("G   逛店    /    {n}"),
-        };
-        let x = screen_width() * 0.5;
-        panel(x - 144., screen_height() * 0.69, 288., 40., c(INK));
+        let x = screen_width() * 0.5 - 139.;
+        let current = self.nearby();
+        panel(x, 24., 278., 82., Color::new(0.034, 0.075, 0.115, 0.9));
+        label(font, "东门探店", x + 14., 48., 17, WHITE, false);
         label(
             font,
-            &msg,
-            x,
-            screen_height() * 0.69 + 27.,
-            18,
-            c(0xffdb98),
+            &format!("已集章  {} / {}", self.stamps.count_ones(), SHOPS.len()),
+            x + 205.,
+            47.,
+            14,
+            c(0xffcf80),
             true,
         );
+        for j in 0..2 {
+            let y = 65. + j as f32 * 20.;
+            label(
+                font,
+                ["北", "南"][j],
+                x + 14.,
+                y + 5.,
+                13,
+                c(0xc5dde6),
+                false,
+            );
+            for k in 0..cols {
+                let i = j * cols + k;
+                let cx = x + 45. + k as f32 * 19.;
+                let done = self.stamps & (1 << i) != 0;
+                draw_circle(cx, y, 5.4, if done { c(GOLD) } else { c(0x456077) });
+                if done {
+                    draw_line(cx - 3., y, cx - 0.7, y + 2.5, 1.5, c(INK));
+                    draw_line(cx - 0.7, y + 2.5, cx + 3., y - 2.5, 1.5, c(INK));
+                }
+                if current == Some(Service::Shop(i)) {
+                    draw_circle_lines(cx, y, 8., 1.5, c(delivery::MINT));
+                }
+            }
+        }
+    }
+    pub fn prompt(&self, font: &Font) -> bool {
+        if self.map
+            || self.vehicle_action_active()
+            || self.attack_timer > 0.
+            || self.dodge_timer > 0.
+        {
+            return false;
+        }
+        let Some(svc) = self.nearby() else {
+            return false;
+        };
+        let text = if let Some(message) = self.unavailable(svc) {
+            if self.ttl > 0. {
+                return true;
+            }
+            message
+        } else {
+            let msg = match svc {
+                Service::Parcel(j) => format!("取件    /    {}", PLACES[PARCELS[j]].name),
+                Service::Recipient(_) => "交给收件同学".into(),
+                Service::Food(_) if self.health < 100. => "取餐恢复生命".into(),
+                Service::Food(n) => format!("取餐    /    {n}"),
+                Service::Shop(i) => format!("集章    /    {}", SHOPS[i].0),
+            };
+            let key = if self.current_vehicle().is_some() {
+                "G   下车并"
+            } else {
+                "G   "
+            };
+            format!("{key}{msg}")
+        };
+        let x = screen_width() * 0.5;
+        let size = fitted_size(font, &text, 18, (screen_width() - 56.).min(320.));
+        let width = measure_text(&text, Some(font), size, 1.).width + 36.;
+        let y = screen_height() * 0.68;
+        let color = if matches!(svc, Service::Recipient(_) | Service::Parcel(_)) {
+            c(delivery::MINT)
+        } else {
+            c(0xffdb98)
+        };
+        panel(x - width / 2., y, width, 42., c(INK));
+        panel(x - width / 2., y, 3., 42., color);
+        label(font, &text, x, y + 28., size, color, true);
+        true
     }
 }
 // Short pedestrian routes in alleys, dining areas and on the two sidewalks.
@@ -1011,6 +1160,32 @@ pub fn staff(s: &mut Scene, cam: &Camera3D) {
 mod tests {
     use super::*;
     #[test]
+    fn dining_halls_heal_between_chases_with_a_shared_cooldown() {
+        let mut g = Game {
+            health: 44.,
+            ..Default::default()
+        };
+        let counter = |i: usize| PLACES[i].center + pt(0., PLACES[i].depth * 0.5 - 15.);
+        g.p = counter(HALLS[0]);
+        g.bike = true;
+        g.interact();
+        assert_eq!(g.health, 44.);
+        g.bike = false;
+        g.pursuit = Some(incident::Pursuit::new(g.p, &[]));
+        g.interact();
+        assert_eq!(g.health, 44.);
+        g.pursuit = None;
+        g.interact();
+        assert_eq!(g.health, 79.);
+        g.p = counter(HALLS[1]);
+        g.time = 19.99;
+        g.interact();
+        assert_eq!(g.health, 79.);
+        g.time = 20.;
+        g.interact();
+        assert_eq!(g.health, 100.);
+    }
+    #[test]
     fn doorways_lead_to_each_counter_and_pickups_are_independent() {
         let s = world();
         let mut g = Game::default();
@@ -1045,6 +1220,29 @@ mod tests {
         assert_eq!(g.parcels, 3);
     }
     #[test]
+    fn shop_stamps_are_unique_across_both_sides_of_the_street() {
+        let mut g = Game::default();
+        for i in 0..SHOPS.len() {
+            g.p = pt(
+                442. + (i % 12) as f32 * SHOP_STEP,
+                94. + if i < 12 { -17.3 } else { 17.3 },
+            );
+            g.request_interaction();
+            assert_eq!(g.stamps.count_ones(), i as u32 + 1);
+            if i + 1 == SHOPS.len() {
+                assert!(g.toast.contains("全部印章"));
+            }
+            g.bike = true;
+            g.request_interaction();
+            assert_eq!(g.stamps.count_ones(), i as u32 + 1);
+            assert!(g.bike && !g.vehicle_action_active());
+            g.bike = false;
+        }
+        g.reset_round(false);
+        assert_eq!(g.stamps, 0);
+    }
+
+    #[test]
     fn all_shopfronts_open_onto_the_east_gate_street() {
         let s = world();
         let from = pt(380., 94.);
@@ -1056,7 +1254,7 @@ mod tests {
                 p: slide(&s.walls, begin, d, 0.38),
                 ..Game::default()
             };
-            assert_eq!(g.nearby(), Some(Service::Shop(name)), "{name} {:?}", g.p);
+            assert_eq!(g.nearby(), Some(Service::Shop(i)), "{name} {:?}", g.p);
             assert!(slide(&s.walls, g.p, -d, 0.38).distance(begin) < 0.01);
         }
         assert!(board_tiles(&s.boards).all(|(i, _)| i < 128));

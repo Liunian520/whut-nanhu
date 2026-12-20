@@ -271,6 +271,7 @@ impl Controls {
                             g.visit(i, false);
                             close = true;
                         } else if let Some((_, i)) = choice {
+                            g.deliveries.tracking = None;
                             g.dorm = None;
                             g.goal = i;
                             close = true;
@@ -285,9 +286,7 @@ impl Controls {
                     }
                 }
                 Mode::Playing => {
-                    if (m || is_key_pressed(KeyCode::L))
-                        && g.incident.is_none()
-                        && g.pursuit.is_none()
+                    if (m || is_key_pressed(KeyCode::L)) && !g.event_active() && g.pursuit.is_none()
                     {
                         g.wildlife.watching = false;
                         g.directory = is_key_pressed(KeyCode::L);

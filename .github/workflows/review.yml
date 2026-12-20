@@ -1,0 +1,48 @@
+name: 维护者审核
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions:
+  pull-requests: read
+
+concurrency:
+  group: review-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    name: nanhu-owner-review
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      # GitHub's ruleset bypass follows the merger. Check the PR author separately.
+      # Only read GitHub metadata, without checking out or running the proposed code.
+      - name: 检查作者和当前提交的审核记录
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER_ID: ${{ github.repository_owner_id }}
+          AUTHOR_ID: ${{ github.event.pull_request.user.id }}
+          SOURCE_OWNER_ID: ${{ github.event.pull_request.head.repo.owner.id }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$OWNER_ID" && "$AUTHOR_ID" == "$OWNER_ID" && "$SOURCE_OWNER_ID" == "$OWNER_ID" ]]; then
+            echo "维护者本人从自己的仓库提交，无需自审。"
+            exit 0
+          fi
+          # Reviews arrive in chronological order. Comments do not revoke approval.
+          if ! gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/reviews?per_page=100" |
+            jq -es --arg owner "$OWNER_ID" --arg head "$HEAD_SHA" '
+              [ .[][] | select((.user.id | tostring) == $owner and .commit_id == $head)
+                | .state | select(. == "APPROVED" or . == "CHANGES_REQUESTED" or . == "DISMISSED")
+              ] | last == "APPROVED"
+            '; then
+            echo "::error::需要仓库维护者批准当前提交。批准后会自动复查。"
+            exit 1
+          fi

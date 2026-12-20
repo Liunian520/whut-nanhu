@@ -168,5 +168,5 @@
   window.addEventListener('error', fail);
   window.addEventListener('unhandledrejection', fail);
   if (location.protocol === 'file:') message.textContent='请通过网页服务器打开游戏';
-  else load('./nanhu.wasm?v=114-public');
+  else load('./nanhu.wasm?v=116-delivery');
 })();

@@ -384,7 +384,9 @@ fn a1_labels_select_their_own_side() {
 }
 pub fn draw_map(g: &Game, s: &Scene, font: &Font, mid: Vec2, k: f32) {
     let at = entry(mid, k);
-    let active = g.dorm.is_some_and(|i| i < 14 || matches!(i, 34 | 39..=42));
+    let active = g
+        .navigation_place()
+        .is_some_and(|i| i < 14 || matches!(i, 34 | 39..=42));
     let accent = if active { GOLD } else { 0xcaf6ec };
     draw_circle(at.x, at.y, if g.map { 8. } else { 4. }, c(INK));
     draw_circle(at.x, at.y, if g.map { 6. } else { 2.6 }, c(accent));
@@ -393,7 +395,7 @@ pub fn draw_map(g: &Game, s: &Scene, font: &Font, mid: Vec2, k: f32) {
     }
     panel(at.x - 90., at.y - 13., 78., 26., c(INK));
     label(font, "智园宿舍", at.x - 51., at.y + 5., 15, c(accent), true);
-    if let Some(i) = g.dorm {
+    if let Some(i) = g.navigation_place() {
         let p = mid + PLACES[i].approach() * k;
         draw_circle(p.x, p.y, 6., c(GOLD));
     }
@@ -489,7 +491,11 @@ pub fn draw_map(g: &Game, s: &Scene, font: &Font, mid: Vec2, k: f32) {
             continue;
         }
         let p = o + inset_label(i, t) * t;
-        let n = if g.dorm == Some(i) { GOLD } else { 0xf9fbf5 };
+        let n = if g.navigation_place() == Some(i) {
+            GOLD
+        } else {
+            0xf9fbf5
+        };
         let text = match i {
             0 => "智园入口".to_string(),
             1..=11 => i.to_string(),

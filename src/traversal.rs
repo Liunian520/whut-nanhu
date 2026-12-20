@@ -303,6 +303,9 @@ impl Game {
             self.props.contacts_near(self.p, local);
         }
         self.library.contacts(local);
+        if let Some(car) = self.pursuit.as_ref().and_then(|p| p.parked_car()) {
+            local.push(car);
+        }
     }
     pub fn change_stance(&mut self, stance: Stance) {
         if self.motion.climbing()
@@ -662,9 +665,6 @@ impl Game {
             return false;
         }
         let msg = self.library_hint().unwrap_or(self.motion.hint);
-        if self.pursuit.is_some() && msg.starts_with("空格") {
-            return false;
-        }
         if msg.is_empty() {
             return false;
         }
@@ -692,6 +692,11 @@ impl Game {
             && self.attack_timer <= 0.
             && self.dodge_timer <= 0.
         {
+            if self.pursuit.is_none()
+                && (self.nearby().is_some() || self.deliveries.tracking.is_some())
+            {
+                return Ride::Walk;
+            }
             return match self.weapon {
                 incident::Weapon::Stick => Ride::Ready(self.weapon),
                 incident::Weapon::Stone if self.stones > 0 => Ride::Ready(self.weapon),
@@ -748,6 +753,9 @@ pub struct Pose {
     brace: f32,
     sidestep: f32,
     catch: f32,
+    wave: f32,
+    receive: f32,
+    glance: f32,
     crouch: f32,
     crawl: f32,
     jump: f32,
@@ -778,20 +786,23 @@ impl Pose {
     pub fn held(self) -> Option<(incident::Weapon, f32)> {
         (self.ready || self.attack > 0.).then_some((self.weapon, self.attack))
     }
+    #[must_use]
     pub fn alarmed(
         mut self,
-        phase: f32,
         sprint: f32,
         shield: f32,
         sidestep: f32,
         glance: f32,
+        counter: f32,
     ) -> Self {
-        // Witnesses raise their forearms, glance back, and start a staggered run.
-        self.crouch = (self.crouch + 0.08 * sprint).clamp(0., 1.);
-        self.brace = (self.brace + 0.42 * shield).clamp(0., 1.);
-        self.sidestep = (self.sidestep + sidestep * 0.36).clamp(-1., 1.);
-        self.flinch = (0.10 * shield + 0.05 * sprint).clamp(0., 1.);
-        self.away = vec2(glance * (phase * 0.7).sin(), -1.);
+        // Layer reactions on the hit pose without losing the knockback vector.
+        self.crouch = (self.crouch + 0.08 * sprint).min(1.);
+        self.brace = shield * 0.70;
+        self.sidestep = sidestep * 0.46;
+        self.glance = glance;
+        let (load, extend) = incident::counter_pose(counter);
+        self.brace = self.brace.max(load);
+        self.catch = extend;
         self
     }
     pub fn vehicle_mount(phase: f32, entering: bool) -> Self {
@@ -860,6 +871,21 @@ impl Pose {
         let arc =
             ready.lerp(finish, sweep) + vec3(0.24, -0.16, -1.27) * (4. * sweep * (1. - sweep));
         (arc.lerp(lowered, rest) - Vec3::Z * (2. * rest * (1. - rest))).normalize()
+    }
+    pub fn wave(time: f32) -> Self {
+        let phase = time.rem_euclid(3.4);
+        let raise = ease(phase / 0.38) * ease((2.15 - phase) / 0.45);
+        Self {
+            wave: raise,
+            glance: (time * 8.).sin() * raise * 0.15,
+            ..Default::default()
+        }
+    }
+    pub fn receive(phase: f32) -> Self {
+        Self {
+            receive: phase,
+            ..Default::default()
+        }
     }
     pub fn catch(phase: f32) -> Self {
         Self {
@@ -940,7 +966,7 @@ impl Pose {
             mark,
             pivot,
             world
-                * Quat::from_rotation_y(-self.twist() * 0.68)
+                * Quat::from_rotation_y(-self.twist() * 0.68 + self.glance * 0.72)
                 * Quat::from_rotation_x(angle + self.follow() * 0.14)
                 * world.inverse(),
             Vec3::ZERO,
@@ -1066,6 +1092,12 @@ impl Pose {
             self.sidestep.abs(),
         );
         wrist = wrist.lerp(shoulder + vec3(-side * 0.06, -0.09, -0.59), self.catch);
+        if side > 0. && self.wave > 0. {
+            wrist = wrist.lerp(shoulder + vec3(0.19 + self.glance, 0.44, -0.22), self.wave);
+        }
+        if self.receive > 0. {
+            wrist = wrist.lerp(vec3(side * 0.21, 1.04, -0.41), self.receive);
+        }
         wrist = wrist.lerp(shoulder + vec3(side * 0.26, 0.01, -0.38), self.flinch);
         if self.attack > 0. && side < 0. {
             let counter = shoulder + vec3(-0.17, -0.12, -0.49);
