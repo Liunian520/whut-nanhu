@@ -1,0 +1,25 @@
+# Generated builds, captures, local reference material
+/target/
+/output/
+/.playwright-cli/
+/*.png
+/*.exe
+/*.zip
+/校正报告/
+/本地版说明.md
+/本地素材来源.txt
+/SURVEY.md
+/nanhu-frame-benchmark.txt
+/web/*.wasm
+/web/*.mp3
+/assets/whut-mark.png
+/assets/whut-signature.png
+/assets/*.tmp
+# Local tools and credentials
+__pycache__/
+.venv/
+.env
+.env.*
+*.pem
+*.key
+*.pfx

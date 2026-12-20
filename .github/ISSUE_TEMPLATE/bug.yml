@@ -1,0 +1,40 @@
+name: 反馈游戏故障
+description: 游戏崩溃、穿模、卡住、按键失效或文字显示异常
+title: "[故障] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: 请先搜索已有反馈。截图请遮住私人信息，勿上传账号、学号或完整日志中的个人路径。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行环境
+      options:
+        - Windows 桌面版
+        - 网页版
+        - 自行编译
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本与设备
+      placeholder: 例如 v1.1.4，Windows 11，显卡型号或浏览器版本
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 怎样复现
+      description: 写清起点、路线、按键顺序和复现频率。
+      placeholder: 按 R 回到博学广场，按 F 骑车，向东行驶……
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 实际结果和预期结果
+      description: 可附游戏截图或短视频。
+    validations:
+      required: true

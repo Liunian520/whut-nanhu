@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>南湖漫游 · 绿植与步道校正</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#14382f;background:#f6f5ef;font:16px/1.7 "Microsoft YaHei",sans-serif}
+main,header{width:min(1160px,94vw);margin:auto}header{display:flex;justify-content:space-between;padding:18px 0;border-bottom:1px solid #b4c3b4;font-size:14px;letter-spacing:.06em}
+a{color:#16675a;text-underline-offset:4px}h1,h2,p{margin:0}h1{font-size:clamp(26px,4vw,41px);letter-spacing:.03em;line-height:1.35}h2{font-size:25px}
+section{margin:34px 0 52px}p,.fine{color:#4b665e}p{margin-top:8px}.fine{font-size:14px}
+.row,.switches{display:flex;flex-wrap:wrap;align-items:center;gap:8px}.row{margin:16px 0 12px}
+label,button,select{font:inherit;font-size:14px;cursor:pointer}button,select{border-radius:6px;border:1px solid #bacac1;padding:6px 12px;background:#fff;color:#123f39}button[aria-pressed=true],button:hover{background:#175445;color:#fff;border-color:#175445}input{accent-color:#175445;vertical-align:middle}
+#frame{height:clamp(340px,63vh,730px);position:relative;overflow:hidden;isolation:isolate;touch-action:none;background:#e0e5d8;cursor:grab;border:1px solid #acbfb2;border-radius:8px}
+#frame:active{cursor:grabbing}#frame img,#frame canvas{display:block;position:absolute;left:0;top:0;pointer-events:none;transform-origin:0 0}#frame img{z-index:0}#frame canvas{width:100%;height:100%;z-index:1}
+.legend{display:flex;gap:15px;flex-wrap:wrap;padding:10px 0;font-size:14px}.legend i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:5px}.switches{gap:15px;margin:12px 0 8px}#xy{margin-left:auto;font-variant-numeric:tabular-nums}
+.zoom{position:absolute;right:12px;top:12px;z-index:2;display:grid;gap:5px}.zoom button{font:bold 19px sans-serif;padding:7px 12px}
+details{margin-top:8px}summary{cursor:pointer;color:#16675a}.downloads{display:flex;gap:20px;flex-wrap:wrap;margin:15px 0}
+#photos{display:grid;grid-template-columns:1fr 1fr;column-gap:18px;row-gap:24px;margin-top:18px}
+figure{margin:0}figure img{display:block;width:100%;height:auto;border-radius:6px}figcaption{font-size:14px;color:#476157;padding-top:8px}figcaption b{display:block;color:#14382f;font-size:17px}
+svg{display:block;width:100%;height:auto;background:#edf0e8;border-radius:7px;margin:15px 0}
+@media(max-width:680px){#photos{grid-template-columns:1fr}.row{gap:5px}button{padding:5px 8px}#xy{margin:0}header{font-size:12px}section{margin:20px 0 30px}svg text{font-size:20px}}
+</style>
+<header><b>南湖漫游　/　场景校正</b><a href="https://github.com/Liunian520/whut-nanhu/issues/new/choose">反馈地图问题</a></header>
+<main>
+<section>
+<h1>绿植、人行道与草坪</h1>
+<p>从树带间的开口看进楼路线，从路缘看地面高差。可切换航拍底图与旧全景，拖动地图核对位置。</p>
+<div class="row" id="places"></div>
+<div class="switches">
+<select aria-label="参考底图" id="base"><option value="g">后期俯视图</option><option value="p">南湖 56889 全景</option><option value="n" selected>仅看模型</option></select>
+<label><input id="trees" type="checkbox" checked>树冠</label>
+<label><input id="verges" type="checkbox" checked>步道与绿带</label>
+<label><input id="roads" type="checkbox" checked>路网</label>
+<label><input id="names" type="checkbox" checked>地名</label>
+<label>模型透明度 <input id="alpha" type="range" min="0" max="100" value="28" style="width:90px"></label>
+</div>
+<div id="frame" tabindex="0" role="region" aria-label="校园校正地图，可用方向键平移，用加减号缩放"><canvas id="drawing"></canvas>
+<div class="zoom"><button id="plus" aria-label="放大">＋</button><button id="minus" aria-label="缩小">−</button></div></div>
+<div class="legend"><span><i style="background:#205f42"></i>树冠</span><span><i style="background:#94ce5b"></i>种植带和花池</span><span><i style="background:#eeb761"></i>步道和园路</span><span><i style="background:#4e7687"></i>车道</span><span id="xy"></span></div>
+<p class="fine" id="status"></p>
+<details><summary>加载本地参考图与查看配准说明</summary>
+<p class="fine">可多选 gimagery.jpg 或 56889_南湖 的 b、r、d、l、f 面 JPG。页面只读取本地文件。底图按校园道路与图书馆校准，全景按地平面反投影。树冠和高楼会因视差向外偏移，宜对照路缘、树根与地面交点。旧全景拍摄时智园 12、13 舍及部分园路尚未建成。</p>
+<button id="chooseFiles" type="button">选择本地参考图</button><input type="file" multiple accept="image/jpeg" id="pick" hidden>
+</details>
+</section>
+<section>
+<h2>从车道走到草坪</h2>
+<p>以理工大道北侧、管理楼前的一段为例。纵向放大显示高差，标注均为游戏模型数值。</p>
+<svg viewBox="0 0 900 188" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="车道零点至路缘十五点二厘米，人行道外缘十八点九厘米，草坡顶部三十九点三厘米">
+<path fill="#536465" d="M0 150H165V188H0Z"/><path fill="#cec6b6" d="M165 150V112H186L420 103V188H165Z"/>
+<path fill="#a8c976" d="M420 150V89H436L643 52L885 150H900V188H420Z"/>
+<path stroke="#597e41" stroke-width="4" fill="none" d="M436 89L643 52L885 150"/>
+<path fill="#dca63c" d="M285 108L315 107V113H285Z"/><path stroke="#8e8473" stroke-width="2" d="M165 150V112H186L420 103V89H436"/>
+<g font-family="Microsoft YaHei,sans-serif" fill="#214739" text-anchor="middle" font-size="17">
+<text x="72" y="133">车道 0</text><text x="178" y="92">+15.2 cm</text><text x="418" y="70">+18.9 cm</text><text x="643" y="35">+39.3 cm</text>
+<text x="295" y="158">人行道 2.55 m</text><text x="647" y="158">种植带 4.65 m</text></g>
+</svg>
+<p class="fine">路缘从车道升起，铺装朝车道方向排水。绿带边石再抬高 5.5 厘米，草坡从树根附近落回周边地面。过街处和院门前留平口。中央草坪两侧的主轴路另有纵坡、方形树池和约 14.5 厘米的路缘。</p>
+</section>
+<section>
+<h2>沿线实机检查</h2>
+<p>下方均为本次构建导出的游戏画面，点图可查看原尺寸。</p>
+<div id="photos"></div>
+</section>
+<section>
+<h2>坐标与核对范围</h2>
+<p id="summary"></p>
+<p>坐标单位为米，图书馆附近为原点，X 向右，Z 向卓越门。树冠按常规乔木的模型半径绘制，专用梅树、低灌木和绿篱未计入。地图展示路网、花池和路侧种植带，草坪地形以实机为准。曲线步道按半径与里程还原，主轴直道单独绘制。</p>
+<p>旧全景与后期俯视图存在时间差。园路、林缘和建筑开口按可辨边界拟合，树冠下的树位、坡度与标高仍为估算，不能用作实地测绘数据。</p>
+<div class="downloads"><a href="views/landscape/trees.csv">乔木点位</a><a href="views/landscape/verges.csv">路缘与绿带</a><a href="views/landscape/beds.csv">花池边界</a><a href="views/landscape/roads.csv">道路与过街线</a></div>
+</section></main>
+<script src="views/landscape/map.js"></script>
+<script src="views/landscape/view.js"></script>
+</html>

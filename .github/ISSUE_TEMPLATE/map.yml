@@ -1,0 +1,28 @@
+name: 校正校园场景
+description: 标注楼门、道路、树带、坡度、路缘和建筑细节等偏差
+title: "[场景校正] "
+labels: ["场景校正"]
+body:
+  - type: input
+    id: where
+    attributes:
+      label: 地点与朝向
+      placeholder: 例如理工大道与中央草坪东侧交口，从图书馆面向卓越门
+    validations:
+      required: true
+  - type: textarea
+    id: difference
+    attributes:
+      label: 游戏中和现场分别是什么样
+      description: 建议附 M 地图标注和游戏视角截图，说明希望向哪边调整。可以描述相对位置，无需精确测量。
+    validations:
+      required: true
+  - type: textarea
+    id: source
+    attributes:
+      label: 参考依据与大致时间
+      description: 可以写现场观察日期或公开资料链接。只上传有权公开的图片，请遮挡人脸、车牌、私人信息及非开放空间细节。
+  - type: input
+    id: version
+    attributes:
+      label: 游戏版本或提交编号
