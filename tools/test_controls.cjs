@@ -8,6 +8,8 @@ class Bus {
   send(name,event={}){ this.events[name](event); }
 }
 const window=new Bus();
+const data=new Map();
+window.localStorage={getItem:key=>data.get(key)??null,setItem:(key,v)=>data.set(key,v)};
 const document=new Bus();
 const canvas=Object.assign(new Bus(), {focus(){},style:{},dataset:{},setAttribute(k,v){this[k]=v;}});
 const message={};
@@ -28,6 +30,15 @@ const click=(x=0,y=0)=>canvas.send('mousedown',{button:0,clientX:x,clientY:y});
 const move=(x,y,buttons=0)=>window.send('mousemove',{clientX:x,clientY:y,movementX:x,movementY:y,buttons});
 const key=code=>canvas.send('keydown',{code,preventDefault(){}});
 env.nanhu_mode(0);
+assert.equal(typeof env.nanhu_record,'function');
+assert.equal(env.nanhu_record(0),0);
+env.nanhu_store(12,3417,6510);
+assert.deepEqual([0,1,2].map(i=>env.nanhu_record(i)),[12,3417,6510]);
+data.set([...data.keys()][0],'{');
+assert.equal(env.nanhu_record(0),0);
+Object.defineProperty(window,'localStorage',{get(){throw new Error("disabled");}});
+assert.doesNotThrow(()=>env.nanhu_store(1,2,3));
+assert.equal(env.nanhu_record(1),0);
 assert.equal(env.nanhu_music(0, 0),0);
 assert.equal(music.src,undefined);
 assert.equal(env.nanhu_music(0, 1),1);
@@ -42,7 +53,7 @@ env.nanhu_mode(1);
 assert.equal(env.nanhu_music(0.08),1);
 assert.equal(music.volume,0.08);
 music.currentTime=17;
-for (const code of ['KeyI','KeyJ','KeyN','KeyK','KeyP','BracketRight','BracketLeft','KeyL','KeyG','Digit1','Digit7','Digit8','KeyF','KeyX','KeyC','KeyZ','Space','Enter','Tab','KeyU','Enter']) {
+for (const code of ['KeyI','KeyJ','KeyN','KeyK','KeyP','BracketRight','BracketLeft','KeyL','KeyG','Digit1','Digit7','Digit8','KeyF','KeyX','KeyC','KeyZ','Space','Enter','Tab','KeyU','F2']) {
   let taken=false;
   canvas.send('keydown',{code,preventDefault(){taken=true;}});
   assert.equal(taken,true,code);
@@ -59,6 +70,15 @@ assert.equal(music.currentTime,17);
 assert.deepEqual(sample(),[0,0]);
 assert.equal(env.nanhu_status(),0);
 key('KeyM'); env.nanhu_mode(1);
+assert.equal(env.nanhu_status(),1);
+for (const code of ['KeyL','Digit6','KeyU','KeyZ']) {
+  env.nanhu_mode(code === 'KeyL' ? 3 : 2);
+  key(code); env.nanhu_mode(1);
+  assert.equal(env.nanhu_status(),1,code);
+}
+env.nanhu_mode(4);
+assert.equal(canvas.dataset.mode,'journal');
+key('Enter');env.nanhu_mode(1);
 assert.equal(env.nanhu_status(),1);
 key('KeyV');
 assert.equal(env.nanhu_status(),2);

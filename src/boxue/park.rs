@@ -308,6 +308,9 @@ fn plant(s: &mut Scene, start: usize) {
 
 impl Game {
     pub(crate) fn visit_garden(&mut self) {
+        if !self.can_travel() {
+            return;
+        }
         if self.trial {
             self.say("计时中无法传送".into());
             return;
@@ -322,6 +325,7 @@ impl Game {
         let (p, look, name) = views[self.garden_stop];
         self.garden_stop = (self.garden_stop + 1) % views.len();
         self.reset_motion();
+        self.clear_activity();
         self.p = p;
         self.h = grade(p);
         self.bird = false;

@@ -603,6 +603,9 @@ impl Game {
         self.motion = Motion::default();
     }
     pub fn practice(&mut self) {
+        if !self.can_travel() {
+            return;
+        }
         if self.trial {
             self.say("计时中无法传送".into());
             return;
@@ -613,6 +616,7 @@ impl Game {
         self.driving = false;
         self.scooter = false;
         self.suspension = Default::default();
+        self.clear_activity();
         self.h = library::DECK;
         self.p = library::CENTER
             + match self.practice_spot {
@@ -693,7 +697,10 @@ impl Game {
             && self.dodge_timer <= 0.
         {
             if self.pursuit.is_none()
-                && (self.nearby().is_some() || self.deliveries.tracking.is_some())
+                && (self.nearby().is_some()
+                    || self.deliveries.tracking.is_some()
+                    || self.journal.active.is_some()
+                    || self.library_hint().is_some())
             {
                 return Ride::Walk;
             }

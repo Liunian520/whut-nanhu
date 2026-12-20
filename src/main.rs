@@ -11,6 +11,7 @@ mod geometry;
 mod guide;
 mod identity;
 mod incident;
+mod journal;
 mod lake;
 mod landmarks;
 mod library;
@@ -248,6 +249,7 @@ struct Game {
     phase: f32,
     visited: u8,
     goal: usize,
+    revisit: Option<usize>,
     dorm: Option<usize>,
     path: Vec<Vec2>,
     car_path: bool,
@@ -256,6 +258,7 @@ struct Game {
     map: bool,
     directory: bool,
     parcels: u8,
+    journal: journal::Journal,
     stamps: u32,
     deliveries: delivery::Deliveries,
     bird: bool,
@@ -308,6 +311,7 @@ impl Default for Game {
             phase: 0.,
             visited: 0,
             goal: 2,
+            revisit: None,
             dorm: None,
             path: vec![],
             car_path: false,
@@ -316,6 +320,7 @@ impl Default for Game {
             map: false,
             directory: false,
             parcels: 0,
+            journal: Default::default(),
             stamps: 0,
             deliveries: Default::default(),
             bird: false,
@@ -334,17 +339,41 @@ impl Game {
     }
     fn reset_round(&mut self, trial: bool) {
         let free = self.chase.free;
+        let records = self.journal.records;
         *self = Self {
             trial,
             bike: trial,
             best_trial: self.best_trial,
+
             ..Self::default()
         };
         self.chase.free = free;
+        self.journal.records = records;
         if trial {
             self.pitch = 0.22;
             self.goal = self.nearest_stop();
         }
+    }
+    fn can_travel(&self) -> bool {
+        !self.event_active()
+            && self.pursuit.is_none()
+            && !self.vehicle_action_active()
+            && self.attack_timer <= 0.
+            && self.dodge_timer <= 0.
+            && self.thrown.is_none()
+    }
+    fn select_stop(&mut self, i: usize) {
+        self.clear_activity();
+        self.deliveries.tracking = None;
+        self.dorm = None;
+        if self.visited & (1 << i) == 0 {
+            self.goal = i;
+        } else if !self.trial {
+            self.revisit = Some(i);
+        }
+    }
+    fn target_stop(&self) -> usize {
+        self.revisit.unwrap_or(self.goal)
     }
     fn nearest_stop(&self) -> usize {
         (0..STOPS.len())
@@ -404,6 +433,10 @@ impl Game {
             return;
         }
         let current = self.current_vehicle();
+        if self.running() {
+            self.say("约跑中请步行，F2 可结束约跑".into());
+            return;
+        }
         if current == Some(kind) {
             self.begin_vehicle_action(kind, false);
             self.say("正在下车".into());
@@ -567,7 +600,8 @@ impl Game {
         if self.pursuit.is_none() && is_key_pressed(KeyCode::Z) {
             self.visit_zhiyuan();
         }
-        if self.pursuit.is_none() && is_key_pressed(KeyCode::R) {
+        if self.can_travel() && is_key_pressed(KeyCode::R) {
+            self.clear_activity();
             self.reset_motion();
             self.dorm = None;
             self.p = START;
@@ -776,7 +810,7 @@ impl Game {
         }
     }
     fn visit_zhiyuan(&mut self) {
-        if self.incident.is_some() || self.pursuit.is_some() {
+        if !self.can_travel() {
             return;
         }
         if self.trial {
@@ -785,6 +819,7 @@ impl Game {
             return;
         }
         self.suspension = Default::default();
+        self.clear_activity();
         self.p = pt(-395., 101.);
         self.reset_motion();
         self.yaw = 0.;
@@ -799,6 +834,16 @@ impl Game {
         self.say("智园宿舍   /   M 选择楼号".into());
     }
     fn check_in(&mut self) {
+        self.lap_step();
+        if (self.h - traversal::vehicle_ground(self.p)).abs() > 1.6 || self.event_active() {
+            return;
+        }
+        if let Some(i) = self.revisit
+            && self.p.distance(stop(i)) < 4.5
+        {
+            self.revisit = None;
+            self.say(format!("已到达   /   {}", STOPS[i].0));
+        }
         if self.deliveries.tracking.is_none()
             && let Some(i) = self.dorm
         {
@@ -906,13 +951,20 @@ impl Game {
             self.path.clear();
             return;
         }
-        if self.navigation_place().is_none() && self.visited == 127 {
+        if self.lap_route() {
+            return;
+        }
+        if self.journal.active.is_some()
+            || self.navigation_place().is_none() && self.revisit.is_none() && self.visited == 127
+        {
             self.path.clear();
             return;
         }
         let goal = self.delivery_goal().unwrap_or_else(|| {
-            self.dorm
-                .map_or_else(|| stop(self.goal), |i| zhiyuan::PLACES[i].approach())
+            self.dorm.map_or_else(
+                || stop(self.target_stop()),
+                |i| zhiyuan::PLACES[i].approach(),
+            )
         });
         let q = self.p - library::CENTER;
         if q.x.abs() <= library::BASE_X + 0.4 && q.y.abs() <= library::STAIR_END + 0.4 {
@@ -1063,16 +1115,39 @@ impl Game {
         }
     }
 }
+// The HUD uses one dynamic font. A new glyph can grow its atlas, which
+// invalidates the texture and UVs referenced by earlier batched labels.
+fn text_width(font: &Font, text: &str, size: u16) -> f32 {
+    thread_local! {
+        static SEEN: std::cell::RefCell<std::collections::HashSet<(char, u16)>> = Default::default();
+    }
+    let px = (size as f32 * screen_dpi_scale()).ceil() as u16;
+    let changed = SEEN.with_borrow_mut(|set| {
+        let count = set.len();
+        set.extend(text.chars().map(|ch| (ch, px)));
+        set.len() != count
+    });
+    if changed {
+        // Finish on the permanent white texture. Otherwise miniquad restores
+        // the previous atlas binding after Macroquad has deleted it on growth.
+        draw_rectangle(0., 0., 0., 0., BLANK);
+        // SAFETY: on the main render thread, with no active backend borrow.
+        unsafe {
+            macroquad::window::get_internal_gl().flush();
+        }
+    }
+    measure_text(text, Some(font), size, 1.).width
+}
 fn fitted_size(font: &Font, text: &str, max: u16, width: f32) -> u16 {
     (11..=max)
         .rev()
-        .find(|&size| measure_text(text, Some(font), size, 1.).width <= width)
+        .find(|&size| text_width(font, text, size) <= width)
         .unwrap_or(11)
 }
 fn label(font: &Font, t: &str, x: f32, y: f32, size: u16, col: Color, center: bool) {
     // Measuring also rasterizes every new character before drawing the line,
     // so a new name needs a single texture upload, not one per character.
-    let width = measure_text(t, Some(font), size, 1.).width;
+    let width = text_width(font, t, size);
     let dx = if center { width * 0.5 } else { 0. };
     draw_text_ex(
         t,
@@ -1139,15 +1214,16 @@ fn actors(g: &Game, cam: &Camera3D) -> Scene {
         return s;
     }
     g.draw_deliveries(&mut s, cam);
+    g.activity_props(&mut s);
     let delivery = g.deliveries.tracking.is_some();
-    if (g.trial || delivery) && !g.map && !g.event_active() {
+    if (g.trial || delivery || g.running()) && !g.map && !g.event_active() {
         g.draw_course(&mut s);
     }
     if let Some(dest) = g
         .path
         .last()
         .copied()
-        .filter(|p| g.incident.is_none() && in_sight(*p))
+        .filter(|p| !g.running() && g.incident.is_none() && in_sight(*p))
     {
         s.origin = xyz(dest, traversal::vehicle_ground(dest) + street::ground(dest));
         s.yaw = g.time * 1.4;
@@ -1392,7 +1468,9 @@ fn map(g: &Game, scene: &Scene, font: &Font) {
         }
         let done = g.visited & (1 << i) != 0;
         let r = if g.map { 7. } else { 2.6 };
-        let n = if done {
+        let n = if g.revisit == Some(i) {
+            GOLD
+        } else if done {
             0x16946f
         } else if g.navigation_place().is_none() && g.goal == i {
             GOLD
@@ -1402,7 +1480,7 @@ fn map(g: &Game, scene: &Scene, font: &Font) {
         draw_circle(p.x, p.y, r + 1.4, c(INK));
         draw_circle(p.x, p.y, r, c(n));
         if g.map {
-            let w = measure_text(name, Some(font), 15, 1.).width + 16.;
+            let w = text_width(font, name, 15) + 16.;
             let tx = if left_label(i) {
                 p.x - w - 12.
             } else {
@@ -1455,7 +1533,7 @@ fn trial_clock(seconds: f32) -> String {
 
 fn hud(g: &Game, s: &Scene, font: &Font) {
     if g.wildlife.watching {
-        g.wildlife.overlay(font);
+        g.wildlife.overlay(font, &g.journal);
         return;
     }
     let (w, h) = (screen_width(), screen_height());
@@ -1519,6 +1597,8 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             false,
         );
         direction_arrow(d, g.yaw, pt(w - 54., 46.), color);
+    } else if g.journal.active.is_some() {
+        g.activity_hud(font, w - 239., 26.);
     } else if g.deliveries.tracking.is_some() {
         g.courier_panel(font, w - 239., 26.);
     } else {
@@ -1553,7 +1633,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             let name = match g.dorm {
                 Some(i) if zhiyuan::LABS.contains(&i) => zhiyuan::LAB_NAME,
                 Some(i) => zhiyuan::PLACES[i].name,
-                None => STOPS[g.goal].0,
+                None => STOPS[g.target_stop()].0,
             };
             format!("{}  ·  {:.0} 米", name, g.path_length())
         };
@@ -1604,7 +1684,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     if g.ttl > 0. {
         let room = if w > 785. { w - 504. } else { w - 40. };
         let size = fitted_size(font, &g.toast, 19, room - 32.);
-        let width = measure_text(&g.toast, Some(font), size, 1.).width + 32.;
+        let width = text_width(font, &g.toast, size) + 32.;
         let top = (h * 0.22).max(if w > 785. {
             100.
         } else if g.trial && w < 700. {
@@ -1640,7 +1720,16 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             WHITE,
             true,
         );
-        let ammo = if g.weapon == incident::Weapon::Stone {
+        let ammo = if g.journal.active.is_some() && g.pursuit.is_none() {
+            if g.running() {
+                "操场约跑"
+            } else if g.library.checked_out {
+                "已借阅植物图鉴"
+            } else {
+                "校园活动"
+            }
+            .into()
+        } else if g.weapon == incident::Weapon::Stone {
             format!("{} × {}", g.weapon.label(), g.stones)
         } else {
             g.weapon.label().to_string()
@@ -1772,6 +1861,10 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
                 "R 返回博学广场    U 将军桥    M 地图"
             } else if g.motion.water > 0.3 && !g.bike && !g.driving {
                 "WASD 游泳   Shift 加速    靠岸自动站起    U 将军桥"
+            } else if g.running() {
+                "Shift 加速    沿跑道通过标线    F2 校园手册"
+            } else if g.journal.active.is_some() {
+                "G 互动    F2 前往下一站    M 地图"
             } else if g.deliveries.tracking.is_some() {
                 if g.driving || g.bike {
                     "空格 刹车    G 下车办理    M 地图    回车 暂停帮送导航"
@@ -1787,7 +1880,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             } else {
                 "WASD 移动    Shift 加速    空格 跳跃    G 互动    回车 帮送    左键 攻击    Tab 武器    M 地图    T 计时"
             };
-            let info = if measure_text(info, Some(font), 13, 1.).width <= w - 498. {
+            let info = if text_width(font, info, 13) <= w - 498. {
                 info
             } else if g.bike || g.driving {
                 "空格 刹车    M 地图"
@@ -1801,7 +1894,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
                 "G 互动    回车 帮送    M 地图"
             };
             let size = fitted_size(font, info, 15, w - 498.);
-            let len = measure_text(info, Some(font), size, 1.).width + 32.;
+            let len = text_width(font, info, size) + 32.;
             panel((w - len) / 2., h - 74., len, 38., dark);
             label(font, info, w / 2., h - 49., size, WHITE, true);
         }
@@ -1814,6 +1907,15 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     if g.map {
         guide::overlay(g, font);
     } else {
+        if !g.trial && g.pursuit.is_none() && w > 575. {
+            let y = if g.bike || g.driving || g.bird {
+                112.
+            } else {
+                185.
+            };
+            panel(26., y, 134., 30., dark);
+            label(font, "F2  校园手册", 42., y + 21., 15, gold, false);
+        }
         g.shop_book(font);
         if !g.prompt(font) {
             g.movement_prompt(font);
@@ -1821,7 +1923,9 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     }
     // Draw this after the minimap and map overlay so the vehicle shortcuts
     // remain readable at every window size and in every UI mode.
-    let vehicle_hint = if g.pursuit.is_some() {
+    let vehicle_hint = if g.running() && g.pursuit.is_none() {
+        "约跑中   C 汽车  F 自行车  X 滑板车  暂停使用"
+    } else if g.pursuit.is_some() {
         "追捕中   C 汽车  F 自行车  X 滑板车  暂停使用"
     } else if g.driving {
         "C 下车    F 自行车    X 滑板车"
@@ -1833,7 +1937,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
         "C 汽车    F 自行车    X 滑板车    J 下蹲    N 趴下"
     };
     let hint_size = fitted_size(font, vehicle_hint, 14, (w - 36.).clamp(196., 286.) - 20.);
-    let hint_len = measure_text(vehicle_hint, Some(font), hint_size, 1.).width + 20.;
+    let hint_len = text_width(font, vehicle_hint, hint_size) + 20.;
     // Keep the dorm numbers in the map's right-hand guide unobstructed.
     let hint_x = if !g.map && w > 690. {
         w - hint_len - 26.
@@ -1929,6 +2033,7 @@ async fn main() {
     #[cfg(not(target_arch = "wasm32"))]
     let vehicle = recording && std::env::args().any(|a| a == "--vehicle");
     let scripted = recording || !shots.is_empty() || preview || cfg!(feature = "frame-benchmark");
+    let mut saved = if scripted { [0; 3] } else { g.load_records() };
     #[cfg(feature = "frame-benchmark")]
     let (mut bench, mut sample) = (benchmark::Benchmark::new(), 0);
     let mut hide = false;
@@ -1988,6 +2093,11 @@ async fn main() {
         draw_mesh(&post_signs);
         draw_mesh(&life_signs);
         set_default_camera();
+        if !scripted {
+            g.capture_photo();
+            g.update_awards();
+            g.save_records(&mut saved);
+        }
         if !hide && !g.map && (scripted || !controls.paused()) {
             g.combat_fx.draw_ui(&font, cam);
         }
@@ -2019,6 +2129,8 @@ async fn main() {
             }
         } else if !scripted && controls.paused() {
             controls::pause(&font, &music);
+        } else if controls.journal() || preview && (223..227).contains(&frame) {
+            g.journal_panel(&font);
         } else if g.downed > 0. {
             incident::end_screen(&font, g.downed, "生命耗尽");
         } else if let Some(event) = &g.incident {
@@ -2532,6 +2644,30 @@ async fn main() {
                 }
                 223 => {
                     get_screen_data().export_png("shop-stamp.png");
+                    g = Game::default();
+                }
+                227 => {
+                    get_screen_data().export_png("journal.png");
+                    g.begin_activity(journal::Topic::Run);
+                    g.request_interaction();
+                    g.ttl = 0.;
+                }
+                231 => {
+                    get_screen_data().export_png("track-run.png");
+                    g.begin_activity(journal::Topic::Taste);
+                    g.p =
+                        zhiyuan::PLACES[12].center + pt(0., zhiyuan::PLACES[12].depth * 0.5 - 14.5);
+                    g.pitch = 0.15;
+                    g.zoom = 3.4;
+                    g.ttl = 0.;
+                }
+                235 => {
+                    get_screen_data().export_png("signature.png");
+                    g.begin_activity(journal::Topic::Photos);
+                    g.journal.focus = 1.;
+                }
+                239 => {
+                    get_screen_data().export_png("camera.png");
                     break;
                 }
                 _ => {}
@@ -2720,6 +2856,147 @@ fn grid_route(w: &[Block], start: Vec2, end: Vec2, r: f32) -> Vec<Vec2> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fast_travel_respects_busy_states() {
+        let mut g = Game::default();
+        g.begin_vehicle_action(VehicleKind::Car, true);
+        g.visit(34, true);
+        assert_eq!(g.p, START);
+        assert!(g.vehicle_action_active());
+        g.step_vehicle_action(1.);
+        g.downed = 1.;
+        g.visit(35, true);
+        assert_eq!(g.p, START);
+    }
+    #[test]
+    fn library_desk_requires_stable_footing_and_no_pursuit() {
+        let mut g = Game {
+            p: library::CENTER + pt(0., 27.65),
+            h: library::DECK,
+            vy: 1.,
+            ..Default::default()
+        };
+        g.request_interaction();
+        assert!(!g.library.checked_out);
+        g.vy = 0.;
+        g.pursuit = Some(incident::Pursuit::new(g.p, &[]));
+        g.request_interaction();
+        assert!(!g.library.checked_out);
+        g.pursuit = None;
+        g.request_interaction();
+        assert!(g.library.checked_out);
+    }
+    #[test]
+    fn selected_landmark_remains_reachable_after_all_seven_stamps() {
+        let mut g = Game {
+            goal: 2,
+            visited: 127,
+            ..Default::default()
+        };
+        g.navigate(&[]);
+        assert!(g.path.is_empty());
+        g.select_stop(1);
+        g.navigate(&[]);
+        assert_eq!(g.path.last(), Some(&stop(1)));
+        g.p = stop(1);
+        g.check_in();
+        g.navigate(&[]);
+        assert!(g.path.is_empty());
+        assert_eq!(g.visited, 127);
+    }
+    #[test]
+    fn checkpoint_requires_a_real_arrival() {
+        let mut g = Game {
+            p: stop(2),
+            h: 24.,
+            ..Default::default()
+        };
+        g.check_in();
+        assert_eq!(g.visited, 0);
+        g.h = traversal::vehicle_ground(g.p);
+        g.check_in();
+        assert_eq!(g.visited, 4);
+    }
+    #[test]
+    fn every_fast_arrival_has_the_right_floor_and_vehicle_clearance() {
+        let scene = world();
+        let mut blocked = Vec::new();
+        for i in 0..zhiyuan::PLACES.len() {
+            let mut g = Game {
+                driving: true,
+                ..Default::default()
+            };
+            g.visit(i, true);
+            if (g.h - traversal::vehicle_ground(g.p)).abs() > 0.01
+                || (g.driving && !g.vehicle_room(&scene, true))
+            {
+                blocked.push((i, g.h, traversal::vehicle_ground(g.p)));
+            }
+        }
+        assert!(blocked.is_empty(), "{blocked:?}");
+    }
+    #[test]
+    fn field_notes_require_the_book_and_two_distinct_places() {
+        let mut g = Game::default();
+        g.visit_garden();
+        g.request_interaction();
+        assert!(g.toast.contains("借阅"), "{}", g.toast);
+        g.p = library::CENTER + pt(0., 27.6);
+        g.h = library::DECK;
+        g.request_interaction();
+        for (site, progress) in [(0, "1 / 2"), (0, "1 / 2"), (2, "2 / 2")] {
+            g.garden_stop = site;
+            g.visit_garden();
+            g.request_interaction();
+            assert!(g.toast.contains(progress), "{}", g.toast);
+        }
+        g.p = library::CENTER + pt(0., 27.6);
+        g.h = library::DECK;
+        g.request_interaction();
+        assert!(!g.library.checked_out && g.toast.contains("植物观察员"));
+    }
+    #[test]
+    fn four_signature_dishes_are_collectible_even_during_heal_cooldown() {
+        let mut g = Game {
+            health: 10.,
+            ..Default::default()
+        };
+        for (num, (hall, window)) in [(12, 2), (12, 2), (32, 0), (33, 0), (41, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let place = zhiyuan::PLACES[hall];
+            g.p = place.center + pt((window as f32 - 2.) * 5.9, place.depth * 0.5 - 15.);
+            g.h = traversal::vehicle_ground(g.p);
+            g.request_interaction();
+            assert!(
+                g.toast.contains(&format!("{} / 4", num.max(1))),
+                "{}",
+                g.toast
+            );
+            assert_eq!(g.health, 45.);
+        }
+        assert!(g.toast.contains("南湖食客"));
+    }
+    #[test]
+    fn lap_starts_on_foot_and_requires_the_whole_track() {
+        let mut g = Game {
+            p: sports::runner(0.).0,
+            ..Default::default()
+        };
+        g.request_interaction();
+        assert!(g.toast.contains("起跑"), "{}", g.toast);
+        for i in 1..=800 {
+            g.p = sports::runner(i as f32 * TAU / 800.).0;
+            g.time += 0.1;
+            g.check_in();
+        }
+        assert!(g.toast.contains("完赛"), "{}", g.toast);
+        g.request_interaction();
+        g.p = STADIUM;
+        g.check_in();
+        assert!(g.toast.contains("离开跑道"));
+    }
     #[test]
     fn all_routes_fit_on_foot_and_by_car() {
         let s = world();

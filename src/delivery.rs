@@ -3,7 +3,7 @@ use super::*;
 use life::PARCELS;
 use zhiyuan::PLACES;
 
-const GATES: [usize; 2] = [39, 24]; // 智园12舍、越园5舍
+pub(crate) const GATES: [usize; 2] = [39, 24]; // 智园12舍、越园5舍
 pub const MINT: u32 = 0x64e6c3;
 
 #[derive(Default)]
@@ -20,7 +20,7 @@ fn receiver(j: usize) -> Vec2 {
     entry.point(entry.lane() + 0.82, 4.94)
 }
 impl Game {
-    fn carrying(&self, j: usize) -> bool {
+    pub(crate) fn carrying(&self, j: usize) -> bool {
         self.parcels & !self.deliveries.delivered & (1 << j) != 0
     }
     pub fn delivery_place(&self) -> Option<usize> {
@@ -55,7 +55,7 @@ impl Game {
             })
         };
     }
-    fn next_delivery(&self) -> Option<usize> {
+    pub(crate) fn next_delivery(&self) -> Option<usize> {
         (0..PARCELS.len())
             .filter(|&j| self.deliveries.delivered & (1 << j) == 0)
             .min_by(|&a, &b| {
@@ -81,6 +81,7 @@ impl Game {
         } else {
             self.deliveries.tracking = self.next_delivery();
             if let Some(place) = self.delivery_place() {
+                self.clear_activity();
                 if !self.chase.free && !self.bird {
                     self.pitch = self.pitch.max(0.15);
                 }
@@ -103,6 +104,7 @@ impl Game {
                 self.parcels.count_ones()
             ));
         } else {
+            self.clear_activity();
             self.deliveries.tracking = Some(j);
             self.say(format!(
                 "已取件   /   转身出站，送往{}",
@@ -188,10 +190,17 @@ impl Game {
     }
     // Called immediately after person(), while the backpack transform is live.
     pub fn draw_cargo(&self, s: &mut Scene, ride: Ride) {
-        if self.trial || self.parcels == self.deliveries.delivered {
+        if self.trial || self.parcels == self.deliveries.delivered && !self.library.checked_out {
             return;
         }
         let mark = street::mark(s);
+        if self.library.checked_out {
+            // A green field guide peeks out of the side pocket.
+            s.cube(-0.184, 1.22, 0.187, 0.052, 0.225, 0.165, 0x1d7455);
+            s.cube(-0.184, 1.333, 0.19, 0.041, 0.008, 0.142, 0xffebbe);
+            s.cube(-0.184, 1.275, 0.272, 0.047, 0.014, 0.008, 0xf4c369);
+            s.cube(-0.184, 1.145, 0.187, 0.064, 0.112, 0.172, 0x30363a);
+        }
         let mut y = 1.115;
         for j in 0..PARCELS.len() {
             if !self.carrying(j) {

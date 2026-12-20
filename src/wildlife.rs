@@ -35,7 +35,7 @@ const NAMES: [&str; 3] = [
 pub struct Wildlife {
     pub watching: bool,
     spot: usize,
-    next_spot: usize,
+    pub(crate) next_spot: usize,
     orbit: f32,
     tilt: f32,
     lens: f32,
@@ -423,7 +423,50 @@ impl Wildlife {
         self.tilt = (self.tilt + tilt).clamp(-0.15, 0.87);
         self.lens = (self.lens + zoom).clamp(0.54, 2.);
     }
-    pub fn overlay(&self, font: &Font) {
+    fn subject_present(&self) -> bool {
+        let i = match self.spot {
+            0 => 0,
+            1 => CATS.len(),
+            _ => CATS.len() + GROUPS.len() * 3,
+        };
+        self.animal_health(i) != Some(0.)
+    }
+    pub fn overlay(&self, font: &Font, j: &journal::Journal) {
+        let w = screen_width();
+        let h = screen_height();
+        let focus = j.focus;
+        let present = self.subject_present();
+        let ink = Color::new(0.032, 0.063, 0.091, 0.85);
+        let tint = if focus >= 1. && present {
+            c(0x70ebc3)
+        } else {
+            WHITE
+        };
+        let span = w.min(h) * 0.28;
+        for x in [-1., 1.] {
+            for y in [-1., 1.] {
+                let a = pt(w / 2. + span * x, h / 2. + span * 0.75 * y);
+                draw_line(a.x, a.y, a.x - 24. * x, a.y, 2., tint);
+                draw_line(a.x, a.y, a.x, a.y - 24. * y, 2., tint);
+            }
+        }
+        let hint = if !present {
+            "此处暂时没有动物   /   K 换一处"
+        } else if j.flash > 0. {
+            "已收进相册   /   F2 查看"
+        } else if focus < 1. {
+            "保持镜头平稳，正在对焦"
+        } else if j.photos[self.spot].is_some() {
+            "G 重新拍摄   /   F2 相册"
+        } else {
+            "G 拍照   /   F2 校园手册"
+        };
+        panel(w / 2. - 142., 28., 284., 44., ink);
+        label(font, hint, w / 2., 55., 17, tint, true);
+        draw_rectangle(w / 2. - 142., 70., 284. * focus, 2., tint);
+        if j.flash > 0.82 {
+            draw_rectangle(0., 0., w, h, Color::new(1., 1., 1., (j.flash - 0.82) * 2.));
+        }
         let (x, y) = (screen_width() / 2., screen_height() - 62.);
         let w = x.min(310.);
         panel(x - w, y, 2. * w, 42., Color::new(0.032, 0.063, 0.091, 0.79));
@@ -452,13 +495,17 @@ impl Wildlife {
 }
 impl Game {
     pub fn watch_next(&mut self) {
-        if self.incident.is_some() || self.pursuit.is_some() {
+        if !self.can_travel() {
             return;
         }
         if self.trial {
             self.say("计时中无法切换观赏点".into());
             return;
         }
+        self.clear_activity();
+        self.journal.focus = 0.;
+        self.journal.flash = 0.;
+        self.journal.selected = journal::Topic::Photos;
         self.reset_motion();
         let wildlife = &mut self.wildlife;
         wildlife.spot = wildlife.next_spot;
@@ -492,16 +539,30 @@ impl Game {
         self.path.clear();
         self.ttl = 0.;
     }
+    pub fn shutter(&mut self) {
+        if self.journal.focus >= 1.
+            && self.wildlife.subject_present()
+            && self.can_travel()
+            && !self.trial
+        {
+            self.journal.pending_photo = Some(self.wildlife.spot);
+            self.journal.flash = 1.;
+            self.journal.focus = 0.;
+        }
+    }
     pub fn observe_input(&mut self, input: &controls::Controls, dt: f32) -> bool {
         if is_key_pressed(KeyCode::K) {
             self.watch_next();
+            if self.wildlife.watching {
+                return true;
+            }
         }
         let w = &mut self.wildlife;
         if !w.watching {
             return false;
         }
         use KeyCode::*;
-        if [W, A, S, D, Space, C, F, X, Z, B, T, R, G, I, J, N, O]
+        if [W, A, S, D, Space, C, F, X, Z, B, T, R, I, J, N, O]
             .iter()
             .any(|k| input.down(*k))
             || guide::shortcut().is_some()
@@ -510,11 +571,23 @@ impl Game {
             return false;
         }
         let key = |k| input.down(k) as u8 as f32;
+        let before = (w.orbit, w.tilt, w.lens);
         w.aim(
             input.mouse.x * 0.0031 + dt * (key(E) - key(Q) + key(Right) - key(Left)) * 1.8,
             input.mouse.y * 0.0023 + dt * (key(Down) - key(Up)),
             -0.11 * mouse_wheel().1.clamp(-1., 1.),
         );
+        self.journal.flash = (self.journal.flash - dt).max(0.);
+        let delta =
+            (w.orbit - before.0).abs() + (w.tilt - before.1).abs() + (w.lens - before.2).abs();
+        self.journal.focus = if delta > dt * 0.7 || !w.subject_present() {
+            0.
+        } else {
+            (self.journal.focus + dt / 0.6).min(1.)
+        };
+        if is_key_pressed(KeyCode::G) {
+            self.request_interaction();
+        }
         true
     }
 }
@@ -1330,6 +1403,21 @@ pub fn habitat(s: &mut Scene) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn camera_shutter_only_triggers_after_focusing_on_a_live_subject() {
+        let mut g = Game::default();
+        g.watch_next();
+        g.request_interaction();
+        assert!(g.journal.pending_photo.is_none());
+        g.journal.focus = 1.;
+        g.request_interaction();
+        assert_eq!(g.journal.pending_photo.take(), Some(0));
+        assert!(g.wildlife.watching);
+        g.wildlife.damage_animal(0, 100.);
+        g.journal.focus = 1.;
+        g.request_interaction();
+        assert!(g.journal.pending_photo.is_none());
+    }
     #[test]
     fn defeated_animals_stop_attacking_and_cannot_be_hit_twice() {
         let mut animals = Wildlife::default();

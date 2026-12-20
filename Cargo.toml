@@ -1,6 +1,6 @@
 [package]
 name = "nanhu"
-version = "1.1.6"
+version = "1.1.7"
 edition = "2024"
 description = "南湖漫游 · 武汉理工大学南湖校区非官方 3D 探索游戏"
 repository = "https://github.com/Liunian520/whut-nanhu"
