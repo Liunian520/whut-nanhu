@@ -143,7 +143,7 @@ impl Guide {
         }
         for (i, &(_, index)) in ROWS.iter().enumerate() {
             let y = Y[i];
-            let selected = g.dorm == Some(index) || hover == Some((index, false));
+            let selected = g.navigation_place() == Some(index) || hover == Some((index, false));
             if selected && i >= 3 {
                 rect(12., y - 14., 215., 28., 0x305167);
             }
@@ -152,7 +152,8 @@ impl Guide {
                 text(AREAS[i], 38., y + 5., 14., WHITE_TEXT, false);
                 for j in 0..COUNTS[i] {
                     let x = 70. + j as f32 * 23.;
-                    let on = g.dorm == Some(index + j) || hover == Some((index + j, false));
+                    let on = g.navigation_place() == Some(index + j)
+                        || hover == Some((index + j, false));
                     rect(x, y - 12., 21., 24., if on { 0x437567 } else { 0x294156 });
                     text(
                         &(j + 1).to_string(),
@@ -166,12 +167,14 @@ impl Guide {
             } else {
                 text(PLACES[index].name, 40., y + 5., 16., WHITE_TEXT, false);
                 let note = match index {
+                    34 if g.deliveries.delivered & 1 != 0 => "已送达",
+                    35 if g.deliveries.delivered & 2 != 0 => "已送达",
                     34 if g.parcels & 1 != 0 => "已取件",
                     35 if g.parcels & 2 != 0 => "已取件",
                     34 => "餐厅右侧",
                     41 => "菜鸟左侧",
                     35 => "位置待核",
-                    37 => "文荟东门外",
+                    37 => "逛店集章",
                     _ => "",
                 };
                 text(note, 150., y + 5., 13., AUX, false);
@@ -196,7 +199,9 @@ impl Guide {
         let (mid, scale) = map_rect();
         let map_hover = academic_at((Vec2::from(mouse_position()) - mid) / scale);
         for (id, name, direct) in east_rows() {
-            let active = g.dorm == Some(id) || hover == Some((id, false)) || map_hover == Some(id);
+            let active = g.navigation_place() == Some(id)
+                || hover == Some((id, false))
+                || map_hover == Some(id);
             rect(
                 name.x,
                 name.y,
@@ -352,7 +357,7 @@ pub fn markers(mid: Vec2, k: f32, g: &Game, font: &Font) {
             }),
         );
     }
-    if let Some(i) = g.dorm {
+    if let Some(i) = g.navigation_place() {
         let p = mid + PLACES[i].approach() * k;
         draw_circle_lines(p.x, p.y, 10., 2.7, c(0xb53a59));
         draw_circle(p.x, p.y, 5., c(GOLD));
@@ -369,7 +374,7 @@ pub fn draw_academic(mid: Vec2, k: f32, g: &Game) {
     };
     for (i, wing) in buildings::academic_wings() {
         let center = mid + wing.center * k;
-        let color = if g.dorm == Some(i) {
+        let color = if g.navigation_place() == Some(i) {
             GOLD
         } else if hover == Some(i) {
             0x72c9bd
@@ -420,9 +425,10 @@ impl Game {
             return;
         }
         let place = PLACES[i];
+        self.track_service(i);
         self.path.clear();
         if self.trial || !fast {
-            self.dorm = Some(i);
+            self.dorm = self.deliveries.tracking.is_none().then_some(i);
             self.say(format!("正在导航   /   {}", place.name));
             return;
         }
@@ -440,6 +446,7 @@ impl Game {
         // projecting porch on the west side of Yue.
         (self.pitch, self.zoom) = match i {
             zhiyuan::BRIDGE => (0.07, 4.9),
+            _ if self.deliveries.tracking.is_some() => (0.12, 4.2),
             20..=26 => (-0.16, 9.1),
             _ if place.residence.is_some() => (-0.16, 7.6),
             _ => (-0.13, 4.9),
@@ -449,7 +456,18 @@ impl Game {
         self.suspension = Default::default();
         self.h = boxue::grade(self.p) + campus::grade(self.p) + residence::courtyard_height(self.p);
         self.vy = 0.;
-        self.say(format!("已到达   /   {}", place.name));
+        self.say(
+            if self.deliveries.tracking.is_some()
+                && life::PARCELS.contains(&i)
+                && self.current_vehicle().is_some()
+            {
+                format!("{}   /   按 G 下车进站", place.name)
+            } else if self.deliveries.tracking.is_some() && life::PARCELS.contains(&i) {
+                format!("{}   /   进门到柜台按 G 取件", place.name)
+            } else {
+                format!("已到达   /   {}", place.name)
+            },
+        );
     }
 }
 

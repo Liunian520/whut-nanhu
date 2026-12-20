@@ -271,6 +271,7 @@ impl Controls {
                             g.visit(i, false);
                             close = true;
                         } else if let Some((_, i)) = choice {
+                            g.deliveries.tracking = None;
                             g.dorm = None;
                             g.goal = i;
                             close = true;

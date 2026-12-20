@@ -5,6 +5,7 @@ mod boxue;
 mod central;
 mod chase;
 mod controls;
+mod delivery;
 mod effects;
 mod geometry;
 mod guide;
@@ -201,6 +202,7 @@ struct VehicleAction {
     kind: VehicleKind,
     entering: bool,
     timer: f32,
+    service: Option<life::Service>,
 }
 const VEHICLE_ACTION_TIME: f32 = 0.84;
 
@@ -254,6 +256,8 @@ struct Game {
     map: bool,
     directory: bool,
     parcels: u8,
+    stamps: u32,
+    deliveries: delivery::Deliveries,
     bird: bool,
     elapsed: f32,
     best_trial: Option<f32>,
@@ -312,6 +316,8 @@ impl Default for Game {
             map: false,
             directory: false,
             parcels: 0,
+            stamps: 0,
+            deliveries: Default::default(),
             bird: false,
             elapsed: 0.,
             best_trial: None,
@@ -428,6 +434,7 @@ impl Game {
             kind,
             entering,
             timer: 0.,
+            service: None,
         });
         self.velocity = Vec2::ZERO;
         self.attack_timer = 0.;
@@ -458,6 +465,12 @@ impl Game {
             self.suspension = Default::default();
         }
         self.vehicle_action = None;
+        if let Some(service) = action.service {
+            if self.nearby() == Some(service) {
+                self.interact();
+            }
+            return true;
+        }
         if let Some(next) = self.vehicle_pending.take() {
             self.begin_vehicle_action(next, true);
             return true;
@@ -542,8 +555,14 @@ impl Game {
         if self.pursuit.is_none() && is_key_pressed(KeyCode::I) {
             self.practice();
         }
-        if is_key_pressed(KeyCode::G) && !self.library_action() {
-            self.interact();
+        if is_key_pressed(KeyCode::Enter) {
+            self.toggle_delivery();
+        }
+        if is_key_pressed(KeyCode::G) {
+            self.request_interaction();
+            if self.vehicle_action_active() {
+                return;
+            }
         }
         if self.pursuit.is_none() && is_key_pressed(KeyCode::Z) {
             self.visit_zhiyuan();
@@ -780,7 +799,9 @@ impl Game {
         self.say("智园宿舍   /   M 选择楼号".into());
     }
     fn check_in(&mut self) {
-        if let Some(i) = self.dorm {
+        if self.deliveries.tracking.is_none()
+            && let Some(i) = self.dorm
+        {
             let place = zhiyuan::PLACES[i];
             if self.p.distance(place.approach()) < 4.5 {
                 self.dorm = None;
@@ -857,22 +878,42 @@ impl Game {
                     vec3(x, 0., 0.44),
                     vec3(0., 0., -0.24),
                 ];
-                s.face(points, c(0xffc643));
+                s.face(
+                    points,
+                    c(if self.deliveries.tracking.is_some() {
+                        delivery::MINT
+                    } else {
+                        0xffc643
+                    }),
+                );
             }
         });
+    }
+    fn path_length(&self) -> f32 {
+        let mut last = self.p;
+        self.path
+            .iter()
+            .skip(1)
+            .map(|p| {
+                let segment = last.distance(*p);
+                last = *p;
+                segment
+            })
+            .sum()
     }
     fn navigate(&mut self, w: &[Block]) {
         if self.wildlife.watching || self.pursuit.is_some() || self.incident.is_some() {
             self.path.clear();
             return;
         }
-        if self.dorm.is_none() && self.visited == 127 {
+        if self.navigation_place().is_none() && self.visited == 127 {
             self.path.clear();
             return;
         }
-        let goal = self
-            .dorm
-            .map_or_else(|| stop(self.goal), |i| zhiyuan::PLACES[i].approach());
+        let goal = self.delivery_goal().unwrap_or_else(|| {
+            self.dorm
+                .map_or_else(|| stop(self.goal), |i| zhiyuan::PLACES[i].approach())
+        });
         let q = self.p - library::CENTER;
         if q.x.abs() <= library::BASE_X + 0.4 && q.y.abs() <= library::STAIR_END + 0.4 {
             let in_hall = q.x.abs() < 15.5 && q.y.abs() < library::DOOR + 0.05;
@@ -1097,7 +1138,9 @@ fn actors(g: &Game, cam: &Camera3D) -> Scene {
     if g.wildlife.watching {
         return s;
     }
-    if g.trial && !g.map && !g.event_active() {
+    g.draw_deliveries(&mut s, cam);
+    let delivery = g.deliveries.tracking.is_some();
+    if (g.trial || delivery) && !g.map && !g.event_active() {
         g.draw_course(&mut s);
     }
     if let Some(dest) = g
@@ -1108,20 +1151,30 @@ fn actors(g: &Game, cam: &Camera3D) -> Scene {
     {
         s.origin = xyz(dest, traversal::vehicle_ground(dest) + street::ground(dest));
         s.yaw = g.time * 1.4;
-        let n = GOLD;
+        let n = if delivery { delivery::MINT } else { GOLD };
+        let radius = if delivery { 1.4 } else { 4.4 };
         for j in 0..36 {
             let a = j as f32 * TAU / 36.;
-            s.cube(a.sin() * 4.4, 0.09, a.cos() * 4.4, 0.32, 0.028, 0.18, n);
+            s.cube(
+                a.sin() * radius,
+                0.09,
+                a.cos() * radius,
+                radius * 0.078,
+                0.028,
+                radius * 0.042,
+                n,
+            );
         }
-        let y = 1.7 + (g.time * 2.).sin() * 0.1;
+        let y = (if delivery { 2.35 } else { 1.7 }) + (g.time * 2.).sin() * 0.1;
+        let scale = if delivery { 0.55 } else { 1. };
         for j in 0..8 {
             let a = j as f32 * TAU / 8.;
             let b = a + TAU / 8.;
             let p = vec3(0., y, 0.);
-            let q = p + xyz(dir(a) * 0.28, 0.);
-            let r = p + xyz(dir(b) * 0.28, 0.);
+            let q = p + xyz(dir(a) * (scale * 0.28), 0.);
+            let r = p + xyz(dir(b) * (scale * 0.28), 0.);
             for k in [-1., 1.] {
-                let v = p + Vec3::Y * k * 0.45;
+                let v = p + Vec3::Y * k * (0.45 * scale);
                 s.face([v, q, r, v], shade(n, 0.78 + 0.14 * k + 0.08 * a.sin()));
             }
         }
@@ -1202,6 +1255,7 @@ fn actors(g: &Game, cam: &Camera3D) -> Scene {
             pose,
             0xff673a,
         );
+        g.draw_cargo(&mut s, pose);
     }
     if !action && (g.bike || g.driving) {
         g.suspension.pose(&mut s, actor_start, g.p, g.face);
@@ -1340,7 +1394,7 @@ fn map(g: &Game, scene: &Scene, font: &Font) {
         let r = if g.map { 7. } else { 2.6 };
         let n = if done {
             0x16946f
-        } else if g.dorm.is_none() && g.goal == i {
+        } else if g.navigation_place().is_none() && g.goal == i {
             GOLD
         } else {
             0xfffaf1
@@ -1465,6 +1519,8 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
             false,
         );
         direction_arrow(d, g.yaw, pt(w - 54., 46.), color);
+    } else if g.deliveries.tracking.is_some() {
+        g.courier_panel(font, w - 239., 26.);
     } else {
         let count = g.visited.count_ones();
         label(
@@ -1499,15 +1555,7 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
                 Some(i) => zhiyuan::PLACES[i].name,
                 None => STOPS[g.goal].0,
             };
-            format!(
-                "{}  ·  {:.0} 米",
-                name,
-                std::iter::once(&g.p)
-                    .chain(g.path.iter().skip(1))
-                    .zip(g.path.iter().skip(1))
-                    .map(|(a, b)| a.distance(*b))
-                    .sum::<f32>()
-            )
+            format!("{}  ·  {:.0} 米", name, g.path_length())
         };
         label(
             font,
@@ -1724,12 +1772,20 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
                 "R 返回博学广场    U 将军桥    M 地图"
             } else if g.motion.water > 0.3 && !g.bike && !g.driving {
                 "WASD 游泳   Shift 加速    靠岸自动站起    U 将军桥"
+            } else if g.deliveries.tracking.is_some() {
+                if g.driving || g.bike {
+                    "空格 刹车    G 下车办理    M 地图    回车 暂停帮送导航"
+                } else {
+                    "Shift 加速    G 取件或交件    M 地图    回车 暂停帮送导航"
+                }
             } else if g.driving {
                 "W/S 前进倒车    A/D 转向    空格 刹车    C 下车    M 地图"
             } else if g.bike {
                 "WASD 骑行    Shift 加速    空格 刹车    M 地图"
+            } else if g.trial {
+                "WASD 移动    Shift 加速    空格 跳跃    G 互动    M 地图    T 退出计时"
             } else {
-                "WASD 移动    Shift 加速    空格 跳跃    左键 攻击    Tab 切换武器    M 地图    T 计时"
+                "WASD 移动    Shift 加速    空格 跳跃    G 互动    回车 帮送    左键 攻击    Tab 武器    M 地图    T 计时"
             };
             let info = if measure_text(info, Some(font), 13, 1.).width <= w - 498. {
                 info
@@ -1739,8 +1795,10 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
                 "空格 起身    J / N 切换姿势"
             } else if g.pursuit.is_some() {
                 "A / D + 空格 侧闪    J / N 藏身"
-            } else {
+            } else if g.trial {
                 "空格 跳跃    M 地图"
+            } else {
+                "G 互动    回车 帮送    M 地图"
             };
             let size = fitted_size(font, info, 15, w - 498.);
             let len = measure_text(info, Some(font), size, 1.).width + 32.;
@@ -1756,8 +1814,9 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     if g.map {
         guide::overlay(g, font);
     } else {
-        if !g.movement_prompt(font) {
-            g.prompt(font);
+        g.shop_book(font);
+        if !g.prompt(font) {
+            g.movement_prompt(font);
         }
     }
     // Draw this after the minimap and map overlay so the vehicle shortcuts
@@ -2434,6 +2493,45 @@ async fn main() {
                 }
                 211 => {
                     get_screen_data().export_png("police.png");
+                    g.reset_round(false);
+                    g.visit(zhiyuan::CAINIAO, true);
+                    g.p = zhiyuan::PLACES[zhiyuan::CAINIAO].center - Vec2::Y * 1.2;
+                    g.nearby_solids(&scene);
+                    g.foot_step(0.016, false, false);
+                    g.pitch = 0.12;
+                    g.yaw = -0.38;
+                    g.zoom = 3.4;
+                    g.ttl = 0.;
+                }
+                214 => {
+                    get_screen_data().export_png("courier-desk.png");
+                    g.request_interaction();
+                    g.visit(39, true);
+                    g.p -= dir(g.yaw) * 1.2;
+                    g.nearby_solids(&scene);
+                    g.foot_step(0.016, false, false);
+                    g.time = 1.;
+                    g.pitch = 0.11;
+                    g.zoom = 3.8;
+                    g.yaw -= 0.42;
+                    g.ttl = 0.;
+                }
+                217 => {
+                    get_screen_data().export_png("courier.png");
+                    g.request_interaction();
+                    g.time += 0.49;
+                }
+                220 => {
+                    get_screen_data().export_png("courier-done.png");
+                    g.reset_round(false);
+                    g.p = pt(495.8, 78.);
+                    g.pitch = 0.05;
+                    g.zoom = 3.25;
+                    g.yaw = -0.24;
+                    g.request_interaction();
+                }
+                223 => {
+                    get_screen_data().export_png("shop-stamp.png");
                     break;
                 }
                 _ => {}
@@ -2720,6 +2818,7 @@ mod tests {
             kind: VehicleKind::Bike,
             entering: false,
             timer: 0.,
+            service: None,
         });
         for _ in 0..200 {
             if !g.step_vehicle_action(0.01) {

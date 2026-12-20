@@ -692,6 +692,11 @@ impl Game {
             && self.attack_timer <= 0.
             && self.dodge_timer <= 0.
         {
+            if self.pursuit.is_none()
+                && (self.nearby().is_some() || self.deliveries.tracking.is_some())
+            {
+                return Ride::Walk;
+            }
             return match self.weapon {
                 incident::Weapon::Stick => Ride::Ready(self.weapon),
                 incident::Weapon::Stone if self.stones > 0 => Ride::Ready(self.weapon),
@@ -748,6 +753,8 @@ pub struct Pose {
     brace: f32,
     sidestep: f32,
     catch: f32,
+    wave: f32,
+    receive: f32,
     glance: f32,
     crouch: f32,
     crawl: f32,
@@ -864,6 +871,21 @@ impl Pose {
         let arc =
             ready.lerp(finish, sweep) + vec3(0.24, -0.16, -1.27) * (4. * sweep * (1. - sweep));
         (arc.lerp(lowered, rest) - Vec3::Z * (2. * rest * (1. - rest))).normalize()
+    }
+    pub fn wave(time: f32) -> Self {
+        let phase = time.rem_euclid(3.4);
+        let raise = ease(phase / 0.38) * ease((2.15 - phase) / 0.45);
+        Self {
+            wave: raise,
+            glance: (time * 8.).sin() * raise * 0.15,
+            ..Default::default()
+        }
+    }
+    pub fn receive(phase: f32) -> Self {
+        Self {
+            receive: phase,
+            ..Default::default()
+        }
     }
     pub fn catch(phase: f32) -> Self {
         Self {
@@ -1070,6 +1092,12 @@ impl Pose {
             self.sidestep.abs(),
         );
         wrist = wrist.lerp(shoulder + vec3(-side * 0.06, -0.09, -0.59), self.catch);
+        if side > 0. && self.wave > 0. {
+            wrist = wrist.lerp(shoulder + vec3(0.19 + self.glance, 0.44, -0.22), self.wave);
+        }
+        if self.receive > 0. {
+            wrist = wrist.lerp(vec3(side * 0.21, 1.04, -0.41), self.receive);
+        }
         wrist = wrist.lerp(shoulder + vec3(side * 0.26, 0.01, -0.38), self.flinch);
         if self.attack > 0. && side < 0. {
             let counter = shoulder + vec3(-0.17, -0.12, -0.49);
