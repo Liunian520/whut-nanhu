@@ -728,7 +728,7 @@ mod tests {
         assert!(m.vertices.iter().all(|v| v.position.is_finite()
             && v.uv.cmpge(Vec2::ZERO).all()
             && v.uv.cmple(Vec2::ONE).all()));
-        for face in m.indices.chunks_exact(3) {
+        for face in m.indices.as_chunks::<3>().0 {
             let p = |i: usize| m.vertices[face[i] as usize].position;
             assert!((p(1) - p(0)).cross(p(2) - p(0)).length() > 1e-6);
         }

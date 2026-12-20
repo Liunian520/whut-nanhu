@@ -169,7 +169,7 @@ impl Scene {
     pub fn cluster(&mut self) {
         let mut bins = std::collections::BTreeMap::new();
         for part in self.parts.drain(..) {
-            for face in part.vertices.chunks_exact(4) {
+            for face in part.vertices.as_chunks::<4>().0 {
                 let p = (face[0].position + face[2].position) * 0.5;
                 let key = ((p.x / 32.).floor() as i32, (p.z / 32.).floor() as i32);
                 let bucket: &mut Vec<Mesh> = bins.entry(key).or_default();

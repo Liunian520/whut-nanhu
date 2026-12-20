@@ -227,7 +227,9 @@ mod tests {
         assert_eq!(sample.len(), rate * 7);
         assert!(
             sample
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .enumerate()
                 .any(|(i, _)| sample.get(i * 2..i * 2 + first.len()) == Some(&first[..]))
         );

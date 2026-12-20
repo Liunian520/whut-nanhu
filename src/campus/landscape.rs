@@ -523,7 +523,7 @@ mod tests {
     fn paths_and_lawns_match_foot_and_wheel_contact() {
         let mut s = Scene::stage();
         walks(&mut s);
-        for face in s.parts.iter().flat_map(|m| m.vertices.chunks_exact(4)) {
+        for face in s.parts.iter().flat_map(|m| m.vertices.as_chunks::<4>().0) {
             let q = (face[0].position + face[2].position) * 0.5;
             let h = traversal::vehicle_ground(q.xz());
             assert!((q.y - h).abs() < 0.062, "trail at {q:?} vs {h}");
