@@ -332,7 +332,7 @@ fn table(s: &mut Scene, x: f32, z: f32, tint: u32) {
     s.cube(x, 0.906, z, 0.24, 0.15, 0.15, CREAM);
     s.cube(x, 0.987, z, 0.14, 0.055, 0.035, LAMP);
 }
-fn counter_width(p: Place) -> f32 {
+pub(crate) fn counter_width(p: Place) -> f32 {
     ((p.width - 1.5) / 5.).min(5.9)
 }
 fn counter(s: &mut Scene, x: f32, z: f32, w: f32, name: &str, tint: u32) {
@@ -374,7 +374,7 @@ fn counter(s: &mut Scene, x: f32, z: f32, w: f32, name: &str, tint: u32) {
     s.cube(terminal, 1.34, z + 0.42, 0.38, 0.46, 0.09, IRON);
     s.cube(terminal, 1.39, z + 0.48, 0.31, 0.25, 0.037, 0x62b697);
 }
-fn menu(i: usize) -> (u32, [&'static str; 5]) {
+pub(crate) fn menu(i: usize) -> (u32, [&'static str; 5]) {
     match i {
         41 => (
             0x875735,
@@ -546,7 +546,7 @@ fn parcel(s: &mut Scene, i: usize) {
     }
 }
 
-const SHOPS: [(&str, u32); 24] = [
+pub(crate) const SHOPS: [(&str, u32); 24] = [
     ("老汉口热干面", RED),
     ("巷口书店", JADE),
     ("三鲜豆皮", 0x914926),
@@ -573,10 +573,13 @@ const SHOPS: [(&str, u32); 24] = [
     ("豆花甜品", 0x9a5b54),
 ];
 const SHOP_STEP: f32 = 13.5;
+pub(crate) fn shop_x(i: usize) -> f32 {
+    442. + (i % 12) as f32 * SHOP_STEP
+}
 fn shop(s: &mut Scene, i: usize) {
     let (name, tint) = SHOPS[i];
     let side = if i < 12 { 1. } else { -1. };
-    let x = 442. + (i % 12) as f32 * SHOP_STEP;
+    let x = shop_x(i);
     let z = 94. - side * 12.3;
     let w = SHOP_STEP;
     s.origin = vec3(x, 0., z);
@@ -743,6 +746,8 @@ pub fn build(s: &mut Scene) {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Service {
+    Race,
+    Leaf(usize),
     Parcel(usize),
     Recipient(usize),
     Food(&'static str),
@@ -758,6 +763,9 @@ impl Game {
             || (self.h - traversal::surface_height(self.p, 99.)).abs() > 0.42
         {
             return None;
+        }
+        if let Some(activity) = self.activity_service() {
+            return Some(activity);
         }
         if let Some(j) = self.recipient_nearby() {
             return Some(Service::Recipient(j));
@@ -780,7 +788,7 @@ impl Game {
         }
         for i in 0..SHOPS.len() {
             let side = if i < 12 { 1. } else { -1. };
-            let x = 442. + (i % 12) as f32 * SHOP_STEP;
+            let x = shop_x(i);
             if (self.p.x - x).abs() < 5.85 && (15.3..=18.9).contains(&((94. - self.p.y) * side)) {
                 return Some(Service::Shop(i));
             }
@@ -791,10 +799,17 @@ impl Game {
         match svc {
             _ if self.pursuit.is_some() => Some("请先摆脱追捕".into()),
             Service::Parcel(j) if self.parcels & 1 << j != 0 => Some("本站包裹已取完".into()),
-            Service::Food(_) if self.health < 100. && self.time < self.next_meal => Some(format!(
-                "{} 秒后可再次恢复生命",
-                (self.next_meal - self.time).ceil() as u32
-            )),
+            Service::Food(name) if self.health < 100. && self.time < self.next_meal => {
+                let wait = (self.next_meal - self.time).ceil() as u32;
+                match self.signature(name) {
+                    Some(i) if self.journal.dishes & (1 << i) == 0 => None,
+                    Some(_) => Some(format!(
+                        "食堂寻味   {} / 4   ·   {wait} 秒后可恢复",
+                        self.journal.dishes.count_ones()
+                    )),
+                    None => Some(format!("{wait} 秒后可再次恢复生命")),
+                }
+            }
             Service::Shop(i) if self.stamps & (1 << i) != 0 => {
                 Some(format!("{}   /   已集章", SHOPS[i].0))
             }
@@ -802,6 +817,10 @@ impl Game {
         }
     }
     pub fn request_interaction(&mut self) {
+        if self.wildlife.watching {
+            self.shutter();
+            return;
+        }
         if self.vehicle_action_active()
             || self.event_active()
             || self.attack_timer > 0.
@@ -855,15 +874,18 @@ impl Game {
         match svc {
             Service::Parcel(j) => self.collect_parcel(j),
             Service::Recipient(j) => self.hand_over(j),
+            Service::Race => self.start_lap(),
+            Service::Leaf(i) => self.observe_leaf(i),
             Service::Food(name) => {
-                if self.health >= 100. {
-                    self.say(format!("取餐成功   /   {name}"));
-                } else {
+                let gain = if self.health < 100. && self.time >= self.next_meal {
                     let gain = (100. - self.health).min(35.);
                     self.health += gain;
                     self.next_meal = self.time + 20.;
-                    self.say(format!("{name}   /   生命 +{gain:.0}"));
-                }
+                    gain
+                } else {
+                    0.
+                };
+                self.taste(name, gain);
             }
             Service::Shop(i) => {
                 self.stamps |= 1 << i;
@@ -952,7 +974,12 @@ impl Game {
             let msg = match svc {
                 Service::Parcel(j) => format!("取件    /    {}", PLACES[PARCELS[j]].name),
                 Service::Recipient(_) => "交给收件同学".into(),
-                Service::Food(_) if self.health < 100. => "取餐恢复生命".into(),
+                Service::Race => "起跑   /   操场一圈".into(),
+                Service::Leaf(_) if self.library.checked_out => "对照图鉴观察植物".into(),
+                Service::Leaf(_) => "查看植物观察任务".into(),
+                Service::Food(name) if self.health < 100. && self.time >= self.next_meal => {
+                    format!("取餐恢复生命   /   {name}")
+                }
                 Service::Food(n) => format!("取餐    /    {n}"),
                 Service::Shop(i) => format!("集章    /    {}", SHOPS[i].0),
             };
@@ -965,7 +992,7 @@ impl Game {
         };
         let x = screen_width() * 0.5;
         let size = fitted_size(font, &text, 18, (screen_width() - 56.).min(320.));
-        let width = measure_text(&text, Some(font), size, 1.).width + 36.;
+        let width = text_width(font, &text, size) + 36.;
         let y = screen_height() * 0.68;
         let color = if matches!(svc, Service::Recipient(_) | Service::Parcel(_)) {
             c(delivery::MINT)
@@ -1147,7 +1174,7 @@ pub fn staff(s: &mut Scene, cam: &Camera3D) {
         attendant(PLACES[i].center + pt(0.35, -5.07), PI, 0x427494);
     }
     for (i, (_, tint)) in SHOPS.iter().enumerate() {
-        let x = 442. + (i % 12) as f32 * SHOP_STEP;
+        let x = shop_x(i);
         attendant(
             pt(x, 94. + if i < 12 { -20. } else { 20. }),
             if i < 12 { PI } else { 0. },
@@ -1223,10 +1250,7 @@ mod tests {
     fn shop_stamps_are_unique_across_both_sides_of_the_street() {
         let mut g = Game::default();
         for i in 0..SHOPS.len() {
-            g.p = pt(
-                442. + (i % 12) as f32 * SHOP_STEP,
-                94. + if i < 12 { -17.3 } else { 17.3 },
-            );
+            g.p = pt(shop_x(i), 94. + if i < 12 { -17.3 } else { 17.3 });
             g.request_interaction();
             assert_eq!(g.stamps.count_ones(), i as u32 + 1);
             if i + 1 == SHOPS.len() {
@@ -1248,7 +1272,7 @@ mod tests {
         let from = pt(380., 94.);
         assert!(slide(&s.walls, from, pt(220., 0.), 2.2).distance(pt(600., 94.)) < 0.01);
         for (i, (name, _)) in SHOPS.iter().enumerate() {
-            let begin = pt(442. + (i % 12) as f32 * SHOP_STEP, 94.);
+            let begin = pt(shop_x(i), 94.);
             let d = Vec2::Y * if i < 12 { -17.3 } else { 17.3 };
             let g = Game {
                 p: slide(&s.walls, begin, d, 0.38),

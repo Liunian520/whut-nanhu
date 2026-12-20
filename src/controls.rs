@@ -128,6 +128,8 @@ fn pointer_locked() -> bool {
 enum Mode {
     Playing,
     Map,
+    Directory,
+    Journal,
     Paused,
 }
 pub struct Controls {
@@ -190,6 +192,9 @@ impl Controls {
             is_mouse_button_pressed(MouseButton::Left)
         }
     }
+    pub fn journal(&self) -> bool {
+        self.mode == Mode::Journal
+    }
     pub fn paused(&self) -> bool {
         self.mode == Mode::Paused
     }
@@ -213,6 +218,8 @@ impl Controls {
                 Mode::Paused => 0,
                 Mode::Playing => 1,
                 Mode::Map => 2,
+                Mode::Directory => 3,
+                Mode::Journal => 4,
             });
         }
         clear_input_queue();
@@ -235,13 +242,19 @@ impl Controls {
                         self.mode = Mode::Playing;
                     }
                 }
-                Mode::Map => {
+                Mode::Journal => {
+                    if esc || is_key_pressed(KeyCode::F2) || g.journal_input(click) {
+                        self.mode = Mode::Playing;
+                    }
+                }
+                Mode::Map | Mode::Directory => {
                     let mut close = m || esc;
                     if is_key_pressed(KeyCode::L) {
                         if g.directory {
                             close = true;
                         } else {
                             g.directory = true;
+                            self.mode = Mode::Directory;
                         }
                     }
                     if let Some(i) = guide::shortcut() {
@@ -252,7 +265,7 @@ impl Controls {
                         let (mid, k) = map_rect();
                         let cursor: Vec2 = mouse_position().into();
                         let choice = (0..STOPS.len())
-                            .filter(|&i| g.visited & (1 << i) == 0)
+                            .filter(|&i| !g.trial || g.visited & (1 << i) == 0)
                             .filter_map(|i| {
                                 let delta = cursor - marker(i, mid, k);
                                 let label_x = if left_label(i) { -delta.x } else { delta.x };
@@ -271,9 +284,7 @@ impl Controls {
                             g.visit(i, false);
                             close = true;
                         } else if let Some((_, i)) = choice {
-                            g.deliveries.tracking = None;
-                            g.dorm = None;
-                            g.goal = i;
+                            g.select_stop(i);
                             close = true;
                         }
                     }
@@ -286,11 +297,17 @@ impl Controls {
                     }
                 }
                 Mode::Playing => {
-                    if (m || is_key_pressed(KeyCode::L)) && !g.event_active() && g.pursuit.is_none()
-                    {
+                    if is_key_pressed(KeyCode::F2) && g.can_travel() && !g.trial {
+                        self.mode = Mode::Journal;
+                        *hide = false;
+                    } else if (m || is_key_pressed(KeyCode::L)) && g.can_travel() {
                         g.wildlife.watching = false;
                         g.directory = is_key_pressed(KeyCode::L);
-                        self.mode = Mode::Map;
+                        self.mode = if g.directory {
+                            Mode::Directory
+                        } else {
+                            Mode::Map
+                        };
                         *hide = false;
                     } else if esc || !pointer_locked() {
                         self.mode = Mode::Paused;
@@ -390,7 +407,7 @@ impl Controls {
                 }
             }
         }
-        g.map = self.mode == Mode::Map;
+        g.map = matches!(self.mode, Mode::Map | Mode::Directory);
         if self.mode != prev {
             self.apply();
         }

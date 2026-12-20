@@ -112,7 +112,13 @@ impl Game {
         q.x.abs() < 2.86 && (q.y.abs() - DOOR).abs() < 1.28
     }
     pub fn library_hint(&self) -> Option<&'static str> {
-        if (self.h - DECK).abs() > 0.34 || self.bird || self.incident.is_some() {
+        if (self.h - DECK).abs() > 0.34
+            || self.bird
+            || self.event_active()
+            || self.vy != 0.
+            || self.motion.climbing()
+            || self.wildlife.watching
+        {
             return None;
         }
         let q = self.p - CENTER;
@@ -123,7 +129,7 @@ impl Game {
                 "G   打开玻璃门"
             });
         }
-        if q.x.abs() < 3.3 && (q.y - 26.).abs() < 2.36 {
+        if self.pursuit.is_none() && q.x.abs() < 3.3 && (q.y - 26.).abs() < 2.36 {
             return Some(if self.library.checked_out {
                 "G   归还图书"
             } else {
@@ -156,14 +162,7 @@ impl Game {
             );
         } else {
             self.library.checked_out = !self.library.checked_out;
-            self.say(
-                if self.library.checked_out {
-                    "已借阅   /   校园植物图鉴"
-                } else {
-                    "已归还   /   校园植物图鉴"
-                }
-                .into(),
-            );
+            self.field_book();
         }
         true
     }

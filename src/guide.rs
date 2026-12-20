@@ -421,10 +421,11 @@ fn nearest_service(point: Vec2, k: f32) -> Option<usize> {
 }
 impl Game {
     pub fn visit(&mut self, i: usize, fast: bool) {
-        if self.incident.is_some() || self.pursuit.is_some() {
+        if !self.can_travel() {
             return;
         }
         let place = PLACES[i];
+        self.clear_activity();
         self.track_service(i);
         self.path.clear();
         if self.trial || !fast {

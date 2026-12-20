@@ -72,7 +72,7 @@
   document.addEventListener('pointerlockchange', () => {
     reset();
     if (locked()) {
-      if (!pending || !active() || (mode === 2 && !resumeLock)) return leave();
+      if (!pending || !active() || (mode >= 2 && !resumeLock)) return leave();
       pending = drag = false;
     }
     updateCursor();
@@ -116,17 +116,33 @@
       }
       updateCursor();
     }
-    if (mode === 2 && e.code === 'KeyM' && resumeLock && !e.repeat) {
+    const leavingMap = (mode === 2 || mode === 3) &&
+      (/^(KeyM|KeyU|KeyZ|Digit[0-9])$/.test(e.code) || (mode === 3 && e.code === 'KeyL'));
+    const leavingJournal = mode === 4 && (e.code === 'F2' || e.code === 'Enter' || e.code === 'Backspace');
+    if ((leavingMap || leavingJournal) && resumeLock && !e.repeat) {
       // The key gesture is needed to request capture again on browsers.
       request();
     }
     if (e.code === 'Enter' && mode === 0) request();
     if ((e.code === 'KeyP' || e.code === 'BracketRight') && mode > 0 && music.paused) playSong(true);
-    if (/^(Key[WASDQEMHFCRTBVZXGLPKIJNYOU]|BracketLeft|BracketRight|Digit[0-9]|Space|Enter|Tab|Arrow\w+|Shift\w+|Minus|Equal)$/.test(e.code)) e.preventDefault();
+    if (/^(Key[WASDQEMHFCRTBVZXGLPKIJNYOU]|F2|Backspace|BracketLeft|BracketRight|Digit[0-9]|Space|Enter|Tab|Arrow\w+|Shift\w+|Minus|Equal)$/.test(e.code)) e.preventDefault();
   },true);
   miniquad_add_plugin({
     name:'nanhu', version:1, register_plugin({env}) {
       env.sapp_set_cursor_grab = () => {};
+      const recordKey = 'nanhu.records.v1';
+      env.nanhu_record = i => {
+        try {
+          const row = JSON.parse(window.localStorage.getItem(recordKey));
+          if (Array.isArray(row) && row.length === 3 && row.every(n =>
+              Number.isInteger(n) && n >= 0 && n <= 8640000)) return row[i] || 0;
+        } catch { /* Storage may be disabled. Keep playing in memory. */ }
+        return 0;
+      };
+      env.nanhu_store = (badges, lap, trial) => {
+        try { window.localStorage.setItem(recordKey, JSON.stringify([badges, lap, trial])); }
+        catch { /* The in-memory record is still valid. */ }
+      };
       env.nanhu_music = (gain, enabled = 1) => {
         if (!enabled) return 0;
         if (!music.src) music.src = './zhuoyue.mp3';
@@ -150,15 +166,15 @@
       };
       env.nanhu_mode = value => {
         const prev = mode;
-        if (value === 2) resumeLock = locked() && !drag;
+        if (value >= 2 && prev < 2) resumeLock = locked() && !drag;
         mode = value;
         if (mode === 0) pauseSong();
-        screen.dataset.mode = ['paused','playing','map'][mode];
+        screen.dataset.mode = ['paused','playing','map','map','journal'][mode];
         reset();
         if (mode !== 1) leave();
         else {
           // A map can close between browser gestures. Never fight the user's Esc.
-          if (prev === 2 && !locked() && !pending) drag = true;
+          if (prev >= 2 && !locked() && !pending) drag = true;
           updateCursor();
         }
       };
@@ -168,5 +184,5 @@
   window.addEventListener('error', fail);
   window.addEventListener('unhandledrejection', fail);
   if (location.protocol === 'file:') message.textContent='请通过网页服务器打开游戏';
-  else load('./nanhu.wasm?v=116-delivery');
+  else load('./nanhu.wasm?v=117-journal');
 })();
