@@ -9,9 +9,9 @@
 
 **[下载最新版本](https://github.com/Liunian520/wuli-life-nanhu/releases/latest) · [反馈故障或校正地图](https://github.com/Liunian520/wuli-life-nanhu/issues/new/choose) · [参与开发](CONTRIBUTING.md)**
 
-![博学广场的游戏画面](docs/preview.png)
+> **版本说明**　[v1.1.7](https://github.com/Liunian520/wuli-life-nanhu/releases/tag/v1.1.7) 的下载包和下方截图仍显示原名「南湖漫游」。开发版加入了日常模式和观赏模式，还可以切换到第一人称骑电动自行车，感受不同车速下过减速带的颠簸和回弹。这些功能尚未发布。
 
-> **版本说明**　[v1.1.7](https://github.com/Liunian520/wuli-life-nanhu/releases/tag/v1.1.7) 发布时使用原名「南湖漫游」。第一人称电动自行车骑行、随车速变化的减速带颠簸和回弹，以及日常、观赏两种模式仍在开发中，未包含在该版本中。
+![博学广场的游戏画面](docs/preview.png)
 
 ## 开始漫游
 
