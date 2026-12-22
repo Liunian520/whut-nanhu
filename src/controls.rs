@@ -425,7 +425,15 @@ pub fn pause(font: &Font, music: &music::Music) {
     );
     panel(x - 193., y - 100., 386., 200., c(0x122336));
     panel(x - 193., y - 100., 386., 3., c(0xfbc641));
-    label(font, "南湖漫游   /   暂停", x, y - 53., 24, WHITE, true);
+    label(
+        font,
+        "武理人生-南湖   /   暂停",
+        x,
+        y - 53.,
+        24,
+        WHITE,
+        true,
+    );
     label(font, "点击画面继续游戏", x, y - 12., 21, c(0xffcd81), true);
     label(
         font,

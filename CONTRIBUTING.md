@@ -1,6 +1,6 @@
-# 一起完善南湖漫游
+# 一起完善武理人生-南湖
 
-可以从[反馈入口](https://github.com/Liunian520/whut-nanhu/issues/new/choose)开始。无需先写代码，提供一条能复现的路线也很有用。请先搜索是否已有相同问题，有新线索可以补充到已有讨论。
+可以从[反馈入口](https://github.com/Liunian520/wuli-life-nanhu/issues/new/choose)开始。无需先写代码，提供一条能复现的路线也很有用。请先搜索是否已有相同问题，有新线索可以补充到已有讨论。
 
 ## 反馈场景偏差
 
@@ -13,9 +13,9 @@
 在 GitHub 点 **Fork**，将自己的仓库克隆到本地，替换下面的 YOUR-NAME。
 
 ```sh
-git clone https://github.com/YOUR-NAME/whut-nanhu.git
-cd whut-nanhu
-git remote add upstream https://github.com/Liunian520/whut-nanhu.git
+git clone https://github.com/YOUR-NAME/wuli-life-nanhu.git
+cd wuli-life-nanhu
+git remote add upstream https://github.com/Liunian520/wuli-life-nanhu.git
 git switch -c fix/sidewalk-crossing
 ```
 
@@ -47,7 +47,7 @@ git commit -m "调整过街线旁的路缘坡度"
 git push -u origin fix/sidewalk-crossing
 ```
 
-新增文件需要用 `git add 文件路径` 单独加入。在 GitHub 创建指向 `Liunian520/whut-nanhu:main` 的 Pull Request，写明改动原因、复现步骤和验证结果。关联问题可以写 `Closes #123`。画面改动建议提供同一视角的前后截图。
+新增文件需要用 `git add 文件路径` 单独加入。在 GitHub 创建指向 `Liunian520/wuli-life-nanhu:main` 的 Pull Request，写明改动原因、复现步骤和验证结果。关联问题可以写 `Closes #123`。画面改动建议提供同一视角的前后截图。
 
 ### 评审和合并
 

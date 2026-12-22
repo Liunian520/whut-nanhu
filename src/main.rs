@@ -869,7 +869,7 @@ impl Game {
                             if record { "   本次最佳" } else { "" }
                         )
                     } else {
-                        "七处地标已集齐   /   南湖漫游家".into()
+                        "七处地标已集齐   /   南湖探索家".into()
                     };
                     self.say(message);
                 } else if self.goal == i {
@@ -1539,13 +1539,13 @@ fn hud(g: &Game, s: &Scene, font: &Font) {
     let (w, h) = (screen_width(), screen_height());
     let dark = Color::new(0.034, 0.075, 0.115, 0.85);
     let gold = c(0xffca56);
-    panel(26., 24., 209., 78., dark);
+    panel(26., 24., 250., 78., dark);
     draw_rectangle(41., 40., 4., 21., gold);
-    label(font, "南湖漫游", 55., 59., 22, WHITE, false);
+    label(font, "武理人生-南湖", 55., 59., 20, WHITE, false);
     label(
         font,
         if g.trial { "计时" } else { "自由漫游" },
-        157.,
+        195.,
         58.,
         15,
         gold,
@@ -1966,7 +1966,7 @@ fn config() -> macroquad::conf::Conf {
     macroquad::conf::Conf {
         draw_call_index_capacity: 15000,
         miniquad_conf: Conf {
-            window_title: "南湖漫游 · 武汉理工大学南湖校区".into(),
+            window_title: "武理人生-南湖 · 武汉理工大学南湖校区".into(),
             window_width: 1280,
             window_height: 720,
             sample_count: 4,
