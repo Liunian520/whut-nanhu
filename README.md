@@ -1,13 +1,17 @@
-# 南湖漫游
+# 武理人生-南湖
 
-[![构建与测试](https://github.com/Liunian520/whut-nanhu/actions/workflows/check.yml/badge.svg)](https://github.com/Liunian520/whut-nanhu/actions/workflows/check.yml)
+[![构建与测试](https://github.com/Liunian520/wuli-life-nanhu/actions/workflows/check.yml/badge.svg)](https://github.com/Liunian520/wuli-life-nanhu/actions/workflows/check.yml)
 [![MIT](https://img.shields.io/badge/license-MIT-166858)](LICENSE)
 
-用 Rust 和 Macroquad 编写的第三人称校园探索游戏。以武汉理工大学南湖校区为原型，可以步行穿过博学广场，骑车绕过中央草坪，在图书馆、梅岭、宿舍区和体育场之间自由探索。
+**武理人生-南湖** 是一款以武汉理工大学南湖校区为原型的非官方 3D 校园探索游戏，使用 Rust 和 Macroquad 开发，支持 Windows 和 Web。
 
-**[下载最新版本](https://github.com/Liunian520/whut-nanhu/releases/latest) · [反馈故障或校正地图](https://github.com/Liunian520/whut-nanhu/issues/new/choose) · [参与开发](CONTRIBUTING.md)**
+从博学广场骑车出发，绕过中央草坪，去图书馆借一本植物图鉴，再到梅岭公园找观察点。路过驿站，也可以顺手帮同学把包裹送到越园 5 舍。想试试自己有多熟悉南湖？按 **T** 开始环校挑战，自己规划路线，跑完七处地标。
+
+**[下载最新版本](https://github.com/Liunian520/wuli-life-nanhu/releases/latest) · [反馈故障或校正地图](https://github.com/Liunian520/wuli-life-nanhu/issues/new/choose) · [参与开发](CONTRIBUTING.md)**
 
 ![博学广场的游戏画面](docs/preview.png)
+
+> **版本说明**　[v1.1.7](https://github.com/Liunian520/wuli-life-nanhu/releases/tag/v1.1.7) 发布时使用原名「南湖漫游」。第一人称电动自行车骑行、随车速变化的减速带颠簸和回弹，以及日常、观赏两种模式仍在开发中，未包含在该版本中。
 
 ## 开始漫游
 
@@ -57,7 +61,7 @@
 
 ## 一起校正校园
 
-如果你熟悉某段路，欢迎在[反馈入口](https://github.com/Liunian520/whut-nanhu/issues/new/choose)选择「校正校园场景」。写明从哪个门出发、朝向哪里、哪一处需要调整，附一张地图标注就很有帮助。
+如果你熟悉某段路，欢迎在[反馈入口](https://github.com/Liunian520/wuli-life-nanhu/issues/new/choose)选择「校正校园场景」。写明从哪个门出发、朝向哪里、哪一处需要调整，附一张地图标注就很有帮助。
 
 | 漫游地图 | 中央草坪与步道 |
 | --- | --- |
@@ -70,8 +74,8 @@
 安装 [Rust 稳定版](https://rustup.rs/)。Windows 需要 MSVC 链接器和 Windows SDK，可通过 Visual Studio Build Tools 安装「使用 C++ 的桌面开发」。
 
 ```sh
-git clone https://github.com/Liunian520/whut-nanhu.git
-cd whut-nanhu
+git clone https://github.com/Liunian520/wuli-life-nanhu.git
+cd wuli-life-nanhu
 cargo run --locked --release
 ```
 
@@ -88,6 +92,6 @@ python -m http.server 8367 --bind 127.0.0.1 --directory web
 
 ## 贡献与许可
 
-请 Fork 后在自己的分支修改，向本仓库的 `main` 提交 Pull Request。维护者会检查功能、测试和素材来源。详见[贡献指南](CONTRIBUTING.md)和[待处理反馈](https://github.com/Liunian520/whut-nanhu/issues)。
+请 Fork 后在自己的分支修改，向本仓库的 `main` 提交 Pull Request。维护者会检查功能、测试和素材来源。详见[贡献指南](CONTRIBUTING.md)和[待处理反馈](https://github.com/Liunian520/wuli-life-nanhu/issues)。
 
 原创代码采用 [MIT 许可证](LICENSE)。中文字体子集和网页运行库各自保留原许可，详见[素材说明](web/CREDITS.txt)和[字体许可](assets/OFL.txt)。公开版使用程序绘制的湖桥图案和文字标牌，未附带校歌录音、校徽、题字或全景原片。请从干净的检出目录构建公开版本，避免带入本地专用素材。

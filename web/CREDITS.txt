@@ -1,4 +1,4 @@
-南湖漫游 · 非官方开源校园探索游戏
+武理人生-南湖 · 非官方开源校园探索游戏
 
 校园布局和建筑外形参考南湖校区公开地图及全景，场景由代码生成。
 游戏中的人物、故事与管理机制为虚构内容。本项目与学校无隶属关系。
@@ -8,4 +8,4 @@
 中文字体为 Noto Sans SC 子集，许可见 OFL.txt。
 网页运行库来自 Macroquad 与 Miniquad，许可见 macroquad-LICENSE.txt 和 miniquad-LICENSE.txt。
 其他 Rust 依赖及版本见源代码仓库 Cargo.lock。
-项目主页 https://github.com/Liunian520/whut-nanhu
+项目主页 https://github.com/Liunian520/wuli-life-nanhu

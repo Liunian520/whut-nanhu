@@ -6,7 +6,7 @@
   music.volume = 0;
   // Give the canvas an accessible description of actual media playback.
   for (const [event, state] of [['playing','播放中'], ['pause','已暂停'], ['error','音频不可用']]) {
-    music.addEventListener(event, () => screen.setAttribute('aria-label', '南湖漫游游戏，卓越之歌' + state));
+    music.addEventListener(event, () => screen.setAttribute('aria-label', '武理人生-南湖游戏，卓越之歌' + state));
   }
   function playSong(gesture = false) {
     if (gesture) blocked = false;

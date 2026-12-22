@@ -629,7 +629,7 @@ pub(super) fn end_screen(font: &Font, caught: f32, reason: &str) {
     draw_rectangle(x - w * 0.5, y - 119., w, 4., c(0xd96549));
     label(
         font,
-        "南湖漫游    /    虚构剧情",
+        "武理人生-南湖    /    虚构剧情",
         x,
         y - 72.,
         17,
